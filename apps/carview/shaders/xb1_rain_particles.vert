@@ -20,6 +20,7 @@ layout(push_constant) uniform RainDrawPc {
 layout(location = 0) out vec2 v_uv;
 layout(location = 1) out float v_alpha;
 layout(location = 2) out float v_lin_depth;
+layout(location = 3) out vec3 v_world_pos;
 
 const vec2 kQuadCorner[6] = vec2[6](
     vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0),
@@ -34,6 +35,7 @@ void main() {
     v_uv = vec2(0.0);
     v_alpha = 0.0;
     v_lin_depth = 0.0;
+    v_world_pos = vec3(0.0);
     return;
   }
 
@@ -53,4 +55,5 @@ void main() {
   v_uv = vec2(c.x * 0.5 + 0.5, c.y);
   v_alpha = d.vel_alpha.w;
   v_lin_depth = max(clip.w, 0.05);
+  v_world_pos = wpos;
 }

@@ -1,11 +1,9 @@
 // carview showroom: draws baked cars (paint, livery, lamps, interior, wheels, glass),
 // world scenery, sky/ToD, shadows, particles, skidmarks, and post-FX.
 #pragma once
-
 #include "render/world_arena_lru.h"
 
 #ifndef CARVIEW_ARENA_LRU_ONLY
-
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -1813,6 +1811,8 @@ class Showroom {
   friend class RtScene;
   friend class RtPipeline;
   friend struct HeadlightShadowGpu;
+  friend struct Xb1ShadowPass;
+  friend struct Xb1ForwardPlus;
   friend struct PlayerMotionPass;
 };
 namespace detail {

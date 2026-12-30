@@ -61,8 +61,9 @@ add_library(carview_render STATIC
   render/xb1_rain_vfx_pass.cpp
   render/weather_state.cpp
   render/weather_vfx.cpp
-  render/headlight_shadow_pass.cpp
   render/headlight_shadow_gpu.cpp
+  render/xb1_shadow_pass.cpp
+  render/xb1_forward_plus.cpp
   render/player_motion_pass.cpp
   render/tonemap_msaa_pass.cpp
   render/xb1_bloom_pass.cpp

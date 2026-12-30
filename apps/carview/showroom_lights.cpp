@@ -461,9 +461,10 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
   };
   HeadlightUbo hl{};
   const float night_factor = tod_active_ ? std::clamp(tod_state_.switch_on_lights, 0.0f, 1.0f) : 0.0f;
-  int beam_count = 0;
-  bool player_has_beam = false;
+  int beam_count = 0, player_beam_count = 0;
   constexpr int kRetailMaxBeams = 8;
+  const bool split_player_lr =
+      r_.graphics_settings().nextgen.headlight_shadows != modern::HeadlightShadowsQuality::kOff;
   if (draw_car_ && world_lit_ && lamp_vectors_.dynamic_lights_2[0] > 0.01f) {
     float ltm[16];
     lamp_to_model(body_to_model_, ltm);
@@ -471,15 +472,20 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
     const auto spec = drive::resolve_headlight_beam(lamp_points_, player_fullbeam);
     const bool has_corner_dmg = (damage_corners_[0] > 0.001f || damage_corners_[1] > 0.001f);
     const float legacy_front_dmg = damage_zones_[0] * damage_dirt_[3];
-    const float fl_mult =
+    const float fl_m =
         eval_headlight_corner_damage(damage_corners_[0], legacy_front_dmg, has_corner_dmg, tod_real_time_, 0.0f);
-    const float fr_mult =
+    const float fr_m =
         eval_headlight_corner_damage(damage_corners_[1], legacy_front_dmg, has_corner_dmg, tod_real_time_, 1.73f);
-    const float merged_mult = 0.5f * (fl_mult + fr_mult);
-    if (merged_mult > 0.005f && beam_count < kRetailMaxBeams &&
-        build_beam_at(ltm, spec.origin_body, spec.color, head_amt, true, merged_mult, hl.beams[beam_count])) {
-      ++beam_count;
-      player_has_beam = true;
+    std::array<float, 3> origs[2] = {spec.origin_body, spec.origin_body};
+    float mults[2] = {0.5f * (fl_m + fr_m), 0.0f};
+    if (split_player_lr) {
+      HeadlightShadowGpu::resolve_player_lr_origins(*this, spec.origin_body, origs[0], origs[1]);
+      mults[0] = 0.55f * fl_m, mults[1] = 0.55f * fr_m;
+    }
+    for (int s = 0; s < (split_player_lr ? 2 : 1); ++s) {
+      if (mults[s] > 0.005f && beam_count < kRetailMaxBeams &&
+          build_beam_at(ltm, origs[s], spec.color, head_amt, true, mults[s], hl.beams[beam_count]))
+        ++beam_count, ++player_beam_count;
     }
   }
   // Nearest traffic / AI vehicles with headlamps on (capped at 8 total beams).
@@ -491,9 +497,7 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
   cands.reserve(instances_.size());
   for (const auto& in : instances_) {
     if (!in.car || !in.has_lamps || in.lamps.dynamic_lights_2[0] <= 0.01f) continue;
-    const float dx = in.model[12] - frame_.eye[0];
-    const float dy = in.model[13] - frame_.eye[1];
-    const float dz = in.model[14] - frame_.eye[2];
+    const float dx = in.model[12] - frame_.eye[0], dy = in.model[13] - frame_.eye[1], dz = in.model[14] - frame_.eye[2];
     const float d2 = dx * dx + dy * dy + dz * dz;
     if (d2 < 240.0f * 240.0f) cands.push_back({d2, &in});
   }
@@ -510,9 +514,7 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
   const float beam_gate = eval_projected_headlight_beam_gate(
       frame_.emissive_switch[1] > 0.5f, frame_.emissive_switch[0], night_factor, tunnel_blend_, tod_active_,
       tod_state_.sun_dir[1], tod_state_.tod_sec, tod_lamps, lamp_vectors_.dynamic_lights_2[1] > 0.5f);
-  hl.count_night[0] = float(beam_count);
-  hl.count_night[1] = beam_gate;
-  hl.count_night[2] = tod_real_time_;
+  hl.count_night[0] = float(beam_count), hl.count_night[1] = beam_gate, hl.count_night[2] = tod_real_time_;
   hl.count_night[3] = 0.0f;
   // Mirror nearest up to 8 active headlight cones for Phase B 3D volumetric headlight scattering.
   vol_beam_count_ = uint32_t(std::min(beam_count, 8));
@@ -542,23 +544,19 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
       dst_b.origin_range[k] = src_b.origin_range[k];
       dst_b.dir_power[k] = src_b.dir_power[k];
     }
-    dst_b.color_cos[0] = src_b.color[0];
-    dst_b.color_cos[1] = src_b.color[1];
-    dst_b.color_cos[2] = src_b.color[2];
+    dst_b.color_cos[0] = src_b.color[0], dst_b.color_cos[1] = src_b.color[1], dst_b.color_cos[2] = src_b.color[2];
     dst_b.color_cos[3] = 0.72f;  // ~44 deg volumetric cone half-angle matching automotive low/high beam
   }
 
-  HeadlightShadowGpu::prepare_tiles(*this, hl, beam_count, beam_gate, player_has_beam);
+  HeadlightShadowGpu::prepare_tiles(*this, hl, beam_count, beam_gate, player_beam_count);
   if (headlights_ubo_.ready()) std::memcpy(headlights_ubo_.ptr(slot), &hl, sizeof(HeadlightUbo));
 
   // R3-REN-10 & R3-REN-19: Populate dynamic car point lights (player brake/reverse/backfire spill
   // + top-N nearest active night streetlamp/tunnel fixtures) and front/rear brake rotor heat.
   std::memset(frame_.dyn_light_pos, 0, sizeof(frame_.dyn_light_pos));
   std::memset(frame_.dyn_light_col, 0, sizeof(frame_.dyn_light_col));
-  frame_.dyn_light_meta[0] = 0.0f;
-  frame_.dyn_light_meta[1] = rotor_glow_front_;
-  frame_.dyn_light_meta[2] = rotor_glow_rear_;
-  frame_.dyn_light_meta[3] = countdown_led_sec_;
+  frame_.dyn_light_meta[0] = 0.0f, frame_.dyn_light_meta[1] = rotor_glow_front_;
+  frame_.dyn_light_meta[2] = rotor_glow_rear_, frame_.dyn_light_meta[3] = countdown_led_sec_;
   int dyn_light_count = 0;
   auto push_dyn_light = [&](float px, float py, float pz, float radius_m, float r, float g, float b, float spec_scale) {
     if (dyn_light_count >= 6) return;

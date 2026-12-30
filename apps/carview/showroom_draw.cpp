@@ -1,18 +1,18 @@
-#include "render/contact_shadow.h"
-#include "render/nextgen_frame_sync.h"
-#include "render/showroom_autovista_bones.h"
-#include "render/showroom_cockpit_vis.h"
-#include "shift/core/string_utils.h"
-#include "showroom_car_material.h"
-#include "showroom_internal.h"
-#include "world/world_anim.h"
-
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <unordered_map>
+#include "render/contact_shadow.h"
+#include "render/nextgen_frame_sync.h"
+#include "render/showroom_autovista_bones.h"
+#include "render/showroom_cockpit_vis.h"
+#include "render/xb1_shadow_pass.h"
+#include "shift/core/string_utils.h"
+#include "showroom_car_material.h"
+#include "showroom_internal.h"
+#include "world/world_anim.h"
 
 namespace carview {
 namespace {
@@ -399,26 +399,19 @@ void Showroom::write_frame_set(VkDescriptorSet dst, uint32_t slot, VkBuffer ubo_
 }
 
 void Showroom::refresh_shadow_descriptors() {
-  if (!r_.device_ || !r_.shadow_map_.view || !r_.shadow_sampler_ || !r_.shadow_raw_sampler_) return;
-  VkDescriptorImageInfo map{r_.shadow_sampler_, r_.shadow_map_.view,
-                            VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
-  VkDescriptorImageInfo map_raw{r_.shadow_raw_sampler_, r_.shadow_map_.view,
-                                VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+  VkSampler cmp_s = r_.shadow_sampler_, raw_s = r_.shadow_raw_sampler_;
+  VkImageView sh_v = r_.shadow_map_.view;
+  Xb1ShadowPass::descriptor_for(this, cmp_s, raw_s, sh_v);
+  if (!r_.device_ || !sh_v || !cmp_s || !raw_s) return;
+  VkDescriptorImageInfo map{cmp_s, sh_v, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+  VkDescriptorImageInfo map_raw{raw_s, sh_v, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
   auto upd = [&](VkDescriptorSet ds) {
     if (!ds) return;
     VkWriteDescriptorSet w[2]{};
-    w[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    w[0].dstSet = ds;
-    w[0].dstBinding = 2;
-    w[0].descriptorCount = 1;
-    w[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    w[0].pImageInfo = &map;
-    w[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    w[1].dstSet = ds;
-    w[1].dstBinding = 11;
-    w[1].descriptorCount = 1;
-    w[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    w[1].pImageInfo = &map_raw;
+    w[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,    nullptr, ds,      2,      0, 1,
+            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &map,    nullptr, nullptr};
+    w[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,    nullptr,  ds,      11,     0, 1,
+            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &map_raw, nullptr, nullptr};
     vkUpdateDescriptorSets(r_.device_, 2, w, 0, nullptr);
   };
   for (uint32_t s = 0; s < Renderer::kFramesInFlight; ++s) {

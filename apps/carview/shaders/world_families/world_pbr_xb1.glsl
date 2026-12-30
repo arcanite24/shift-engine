@@ -130,3 +130,56 @@ vec3 xb1_foliage_backlit_sss(vec3 alb, vec3 n_dir, vec3 sun_dir, vec3 sun_col, f
   float wrap_back = clamp(dot(-n_dir, sun_dir) * 0.75 + 0.25, 0.0, 1.0);
   return a * (vec3(1.0) - a) * (0.96 * s_trans * wrap_back * clamp(shadow_vis, 0.0, 1.0)) * max(sun_col, vec3(0.0));
 }
+
+// Clean-room analytic FH2 XB1 projected headlight gobo beam attenuation
+// (g_ForwardPlusProjectedTexture equivalent: asymmetric ECE/DOT low-beam horizon cutoff,
+// kerb kick-up, central dual-lobe hotspot, and smooth optical lens vignette).
+float xb1_eval_headlight_gobo(highp vec2 buv) {
+  if (buv.x <= 0.0 || buv.x >= 1.0 || buv.y <= 0.0 || buv.y >= 1.0) return 0.0;
+  float u = float(buv.x);
+  float v = float(buv.y);
+  // Asymmetric horizon cutoff: flat on oncoming left (u <= 0.5), gentle 15-deg kerb kick-up on right (u > 0.5).
+  float cutoff_v = 0.44 - clamp((u - 0.50) * 0.36, 0.0, 0.14);
+  float horizon_mask = smoothstep(cutoff_v - 0.055, cutoff_v + 0.045, v);
+  // Dual-lobe central optical hotspot + wide road-shoulder spread.
+  float dx = (u - 0.50) * 2.0;
+  float dy = (v - 0.62) * 2.0;
+  float core = exp(-dx * dx * 6.5 - dy * dy * 10.5);
+  float spread = exp(-dx * dx * 1.9 - dy * dy * 3.2);
+  float lens_edge = smoothstep(0.0, 0.08, u) * (1.0 - smoothstep(0.92, 1.0, u)) *
+                    smoothstep(0.0, 0.08, v) * (1.0 - smoothstep(0.90, 1.0, v));
+  return clamp((0.55 * spread + 0.65 * core) * horizon_mask * lens_edge, 0.0, 1.25);
+}
+
+// Shared 2x2 512x512 D32 headlight spot-shadow atlas 4-tap PCF visibility lookup (world & car consumers).
+float xb1_eval_headlight_atlas_pcf(sampler2DShadow atlas, highp mat4 svp, highp vec3 hl_pos, int hl_tile,
+                                   float facing) {
+  highp vec4 sc = svp * vec4(hl_pos, 1.0);
+  if (sc.w <= 0.1) return 1.0;
+  highp vec2 suv = (sc.xy / sc.w) * 0.5 + 0.5;
+  highp float sz = sc.z / sc.w;
+  if (suv.x <= 0.004 || suv.x >= 0.996 || suv.y <= 0.004 || suv.y >= 0.996 || sz <= 0.001 || sz >= 0.999) {
+    return 1.0;
+  }
+  vec2 tile_org = vec2(float(hl_tile & 1), float((hl_tile >> 1) & 1)) * 0.5;
+  vec2 auv = tile_org + clamp(vec2(suv), vec2(0.003), vec2(0.997)) * 0.5;
+  float ref_z = clamp(float(sz) - (0.00045 + 0.00065 * (1.0 - clamp(facing, 0.0, 1.0))), 0.0, 1.0);
+  vec2 tx = vec2(1.0 / 1024.0);
+  return 0.25 * (texture(atlas, vec3(auv + vec2(-tx.x, -tx.y), ref_z)) +
+                 texture(atlas, vec3(auv + vec2(tx.x, -tx.y), ref_z)) +
+                 texture(atlas, vec3(auv + vec2(-tx.x, tx.y), ref_z)) +
+                 texture(atlas, vec3(auv + vec2(tx.x, tx.y), ref_z)));
+}
+
+// Clustered Forward+ logarithmic depth slice + 3D cluster flat index (blob_160 contract).
+uint xb1_eval_cluster_id(highp vec2 frag_xy, highp vec3 v_pos, highp vec3 eye_pos, highp vec3 cam_fwd,
+                         highp float near_p, highp vec4 depth_params, uvec4 grid_dims) {
+  highp float z = max(dot(v_pos - eye_pos, cam_fwd), max(near_p, 0.05));
+  int nx = max(int(grid_dims.x), 1);
+  int ny = max(int(grid_dims.y), 1);
+  int nz = max(int(grid_dims.z), 1);
+  int slice = clamp(int(floor(log2(max(z, 1e-3)) * depth_params.x + depth_params.y)), 0, nz - 1);
+  int cx = clamp(int(frag_xy.x * depth_params.z * float(nx)), 0, nx - 1);
+  int cy = clamp(int(frag_xy.y * depth_params.w * float(ny)), 0, ny - 1);
+  return uint((slice * ny + cy) * nx + cx);
+}

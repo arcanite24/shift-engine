@@ -2,6 +2,7 @@
 #include "render/xb1_rain_vfx_pass.h"
 
 #include "post_vert_spv.h"
+#include "render/xb1_forward_plus.h"
 #include "render/xb1_sky_pass.h"
 #include "render/xb1_ssr_pass.h"
 #include "xb1_rain_particles_comp_spv.h"
@@ -49,6 +50,9 @@ struct Xb1RainState {
   VkFormat out_fmt = VK_FORMAT_UNDEFINED;
   VkBuffer drop_buf = VK_NULL_HANDLE;
   VmaAllocation drop_alloc = nullptr;
+  VkBuffer dummy_fp_buf = VK_NULL_HANDLE;
+  VmaAllocation dummy_fp_alloc = nullptr;
+  bool dummy_fp_cleared = false;
   VkImage q_img = VK_NULL_HANDLE;
   VmaAllocation q_alloc = nullptr;
   VkImageView q_view = VK_NULL_HANDLE;
@@ -99,6 +103,7 @@ void destroy_quarter_rt(Xb1RainState& st) {
 void destroy_rain_state(Xb1RainState& st) {
   destroy_quarter_rt(st);
   if (st.drop_buf && st.allocator) vmaDestroyBuffer(st.allocator, st.drop_buf, st.drop_alloc);
+  if (st.dummy_fp_buf && st.allocator) vmaDestroyBuffer(st.allocator, st.dummy_fp_buf, st.dummy_fp_alloc);
   if (st.device) {
     if (st.sim_pipe) vkDestroyPipeline(st.device, st.sim_pipe, nullptr);
     if (st.draw_pipe) vkDestroyPipeline(st.device, st.draw_pipe, nullptr);
@@ -181,12 +186,19 @@ bool create_rain_state(const Xb1RainPassParams& p, Xb1RainState& st) {
   VmaAllocationCreateInfo baci{};
   baci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
   if (vmaCreateBuffer(p.allocator, &bci, &baci, &st.drop_buf, &st.drop_alloc, nullptr) != VK_SUCCESS) return false;
+  VkBufferCreateInfo fpci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+  fpci.size = sizeof(Xb1ForwardPlusGpu);
+  fpci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  if (vmaCreateBuffer(p.allocator, &fpci, &baci, &st.dummy_fp_buf, &st.dummy_fp_alloc, nullptr) != VK_SUCCESS) {
+    return false;
+  }
 
   const VkDescriptorSetLayoutBinding sb{0u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1u, VK_SHADER_STAGE_COMPUTE_BIT,
                                         nullptr};
-  const VkDescriptorSetLayoutBinding db[2] = {
+  const VkDescriptorSetLayoutBinding db[3] = {
       {0u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1u, VK_SHADER_STAGE_VERTEX_BIT, nullptr},
       {1u, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1u, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+      {2u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1u, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
   };
   const VkDescriptorSetLayoutBinding ub[2] = {
       {0u, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1u, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
@@ -195,7 +207,7 @@ bool create_rain_state(const Xb1RainPassParams& p, Xb1RainState& st) {
   VkDescriptorSetLayoutCreateInfo dci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
   dci.bindingCount = 1u, dci.pBindings = &sb;
   if (vkCreateDescriptorSetLayout(p.device, &dci, nullptr, &st.sim_lay) != VK_SUCCESS) return false;
-  dci.bindingCount = 2u, dci.pBindings = db;
+  dci.bindingCount = 3u, dci.pBindings = db;
   if (vkCreateDescriptorSetLayout(p.device, &dci, nullptr, &st.draw_lay) != VK_SUCCESS) return false;
   dci.bindingCount = 2u, dci.pBindings = ub;
   if (vkCreateDescriptorSetLayout(p.device, &dci, nullptr, &st.up_lay) != VK_SUCCESS) return false;
@@ -237,7 +249,7 @@ bool create_rain_state(const Xb1RainPassParams& p, Xb1RainState& st) {
   }
 
   const VkDescriptorPoolSize ps[2] = {
-      {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1u + kRainSlots},
+      {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1u + kRainSlots * 2u},
       {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kRainSlots * 3u},
   };
   VkDescriptorPoolCreateInfo dpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -282,6 +294,36 @@ bool ensure_quarter_rt(Xb1RainState& st, uint32_t full_w, uint32_t full_h) {
   return true;
 }
 
+void bind_rain_descriptors(const void* owner, VkCommandBuffer cmd, const Xb1RainPassParams& p, Xb1RainState& st,
+                           uint32_t slot) {
+  VkBuffer fp_buf = st.dummy_fp_buf;
+  VkDeviceSize fp_off = 0u, fp_rng = sizeof(Xb1ForwardPlusGpu);
+  if (!Xb1ForwardPlus::descriptor_for_renderer(static_cast<const Renderer*>(owner), slot, fp_buf, fp_off, fp_rng) &&
+      !st.dummy_fp_cleared) {
+    vkCmdFillBuffer(cmd, st.dummy_fp_buf, 0u, sizeof(Xb1ForwardPlusGpu), 0u);
+    barrier_buf(cmd, st.dummy_fp_buf, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+    st.dummy_fp_cleared = true;
+  }
+  VkDescriptorBufferInfo bi{st.drop_buf, 0u, kRainCount * kRainDropBytes};
+  VkDescriptorBufferInfo fp_bi{fp_buf, fp_off, fp_rng};
+  VkDescriptorImageInfo dep_i{p.depth_sampler, p.depth_view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+  VkDescriptorImageInfo q_i{p.linear_sampler, st.q_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  VkWriteDescriptorSet w[5] = {
+      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, st.draw_sets[slot], 0u, 0u, 1u,
+       VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &bi, nullptr},
+      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, st.draw_sets[slot], 1u, 0u, 1u,
+       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &dep_i, nullptr, nullptr},
+      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, st.draw_sets[slot], 2u, 0u, 1u,
+       VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &fp_bi, nullptr},
+      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, st.up_sets[slot], 0u, 0u, 1u,
+       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &q_i, nullptr, nullptr},
+      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, st.up_sets[slot], 1u, 0u, 1u,
+       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &dep_i, nullptr, nullptr},
+  };
+  vkUpdateDescriptorSets(p.device, 5u, w, 0u, nullptr);
+}
+
 }  // namespace
 
 void set_xb1_rain_state(const Renderer* r, const Xb1RainFrameState& st) {
@@ -310,20 +352,7 @@ bool record_xb1_rain_pass(const void* owner, VkCommandBuffer cmd, const Xb1RainP
   if (!ensure_quarter_rt(st, p.width, p.height)) return false;
 
   const uint32_t slot = p.frame_slot % kRainSlots;
-  VkDescriptorBufferInfo bi{st.drop_buf, 0u, kRainCount * kRainDropBytes};
-  VkDescriptorImageInfo dep_i{p.depth_sampler, p.depth_view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
-  VkDescriptorImageInfo q_i{p.linear_sampler, st.q_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-  VkWriteDescriptorSet w[4] = {
-      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, st.draw_sets[slot], 0u, 0u, 1u,
-       VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &bi, nullptr},
-      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, st.draw_sets[slot], 1u, 0u, 1u,
-       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &dep_i, nullptr, nullptr},
-      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, st.up_sets[slot], 0u, 0u, 1u,
-       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &q_i, nullptr, nullptr},
-      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, st.up_sets[slot], 1u, 0u, 1u,
-       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &dep_i, nullptr, nullptr},
-  };
-  vkUpdateDescriptorSets(p.device, 4u, w, 0u, nullptr);
+  bind_rain_descriptors(owner, cmd, p, st, slot);
 
   // 1. GPU rain streak simulation CS (2048 particles).
   barrier_buf(cmd, st.drop_buf, VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT,

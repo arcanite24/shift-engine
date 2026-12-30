@@ -276,9 +276,78 @@ void main() {
         // c111 = (0.50, 0.20, 0.02, 0.00), c126.x = 4.0 -> diffuse *= 0.20 * pow(NdotL, 4.0).
         float ndl_hl = max(dot(s.n, vec3(-to_p / dist)), 0.0);
         float facing = ndl_hl * ndl_hl * ndl_hl * ndl_hl;
-        hl_sum += headlights.beams[i].color.rgb * pattern * att * edge * facing * headlights.beams[i].dir_power.w;
+        float gobo_w = 1.0;
+        if (kCarNextGen && (uint(frame.nextgen_flags.x + 0.5) & 16384u) != 0u) {
+          float geom_vis = smoothstep(-0.04, 0.14, dot(n_geom, vec3(-to_p / dist)));
+          int hl_tile = int(floor(headlights.beams[i].color.w + 0.5));
+          if (hl_tile >= 0 && hl_tile < 4 && headlights.count_night.w > 0.5) {
+            highp vec3 hl_pos = v_position + n_geom * 0.08;
+            geom_vis *= xb1_eval_headlight_atlas_pcf(headlight_shadow_atlas, headlights.shadow_vp[hl_tile], hl_pos,
+                                                     hl_tile, ndl_hl);
+          }
+          facing *= geom_vis;
+          gobo_w = xb1_eval_headlight_gobo(buv);
+        }
+        hl_sum += headlights.beams[i].color.rgb * pattern * att * edge * gobo_w * facing * headlights.beams[i].dir_power.w;
       }
       diffuse_light += hl_sum * hl_night * 0.20;
+    }
+    // FH2 Xbox One Clustered Forward+ dynamic local lights on cars (0 cost on Retail Pure).
+    if (kCarNextGen && !kCarDayOnly && !skip_inst_glass_lights && fplus.grid_dims.w > 0u) {
+      uint cid = xb1_eval_cluster_id(gl_FragCoord.xy, v_position, frame.eye.xyz, fplus.cam_fwd_near.xyz,
+                                     fplus.cam_fwd_near.w, fplus.depth_params, fplus.grid_dims);
+      uint packed = fplus.cluster_grid[min(cid, 3071u)];
+      uint c_off = packed >> 8u;
+      uint c_cnt = min(packed & 0xFFu, 32u);
+      if (c_cnt > 0u) {
+        mediump vec3 fp_diff = vec3(0.0);
+        mediump float fp_std_pow = float(spec_aa_power(mix(12.0, 220.0, s.gloss), geom_spec_var));
+        highp float fp_coat_alpha = sqrt(clamp(0.09 * 0.09 + geom_spec_var, 1e-4, 0.90));
+        for (uint ci = 0u; ci < c_cnt; ++ci) {
+          uint li = fplus.cluster_indices[min(c_off + ci, 16383u)];
+          if (li >= 64u) continue;
+          Xb1LightGpu L = fplus.lights[li];
+          highp vec3 to_l = L.pos_radius.xyz - v_position;
+          highp float d2 = dot(to_l, to_l);
+          highp float r = max(L.pos_radius.w, 0.25);
+          highp float r2 = r * r;
+          if (d2 >= r2 || d2 < 1e-4) continue;
+          highp float dist = sqrt(d2);
+          vec3 ldir = vec3(to_l / dist);
+          float ltype = float(L.color_type.w);
+          if (ltype >= 2.5 || L.spot_params.z < -1.5) continue;  // Rain-only mirrored headlight cone
+          float spot_w = 1.0;
+          if (ltype >= 1.5) {
+            float ang = dot(-ldir, vec3(L.dir_cos.xyz));
+            float outer_c = float(L.dir_cos.w);
+            if (ang <= outer_c) continue;
+            float inner_c = max(float(L.spot_params.x), outer_c + 0.02);
+            spot_w = smoothstep(outer_c, inner_c, ang);
+            int stile = int(floor(L.spot_params.z + 0.5));
+            if (stile >= 0 && stile < 4 && headlights.count_night.w > 0.5) {
+              spot_w *= xb1_eval_headlight_atlas_pcf(headlight_shadow_atlas, headlights.shadow_vp[stile],
+                                                     v_position + n_geom * 0.08, stile, max(dot(s.n, ldir), 0.0));
+            }
+            if (spot_w <= 0.002) continue;
+          }
+          mediump float ndl_l = (ltype > 0.5 && ltype < 1.5) ? (0.45 + 0.55 * max(dot(s.n, ldir), 0.0))
+                                                             : max(dot(s.n, ldir), 0.0);
+          if (ndl_l <= 0.001) continue;
+          mediump float ratio = float(d2 / r2);
+          mediump float win = clamp(1.0 - ratio * ratio, 0.0, 1.0);
+          mediump float att = (win * win) / float(1.0 + max(float(L.spot_params.w), 0.045) * d2);
+          mediump vec3 lcol = vec3(L.color_type.rgb) * (att * spot_w);
+          fp_diff += lcol * ndl_l;
+          if (!kMobileFast && L.spot_params.y > 0.005) {
+            vec3 H_l = safe_half_vec(ldir, view);
+            mediump float nh_l = clamp(dot(s.n, H_l), 0.0, 1.0);
+            mediump float sp_s = float(L.spot_params.y);
+            dyn_spec_coat += lcol * float(ggx_d(nh_l, fp_coat_alpha) * 0.045) * ndl_l * sp_s;
+            dyn_spec_std += lcol * float(safe_spec_pow(nh_l, fp_std_pow)) * ((fp_std_pow + 8.0) * 0.035) * ndl_l * s.gloss * sp_s;
+          }
+        }
+        diffuse_light += fp_diff;
+      }
     }
     int dyn_count = clamp(int(frame.dyn_light_meta.x + 0.5), 0, kMobileFast ? 2 : 6);
     if (!kCarDayOnly && !skip_inst_glass_lights && dyn_count > 0) {

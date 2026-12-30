@@ -1258,35 +1258,82 @@ vec4 eval_world_terrain_road_family(uint blend, uint flags, uint mat_idx, uvec4 
       // Retail HeadLightParams1 sits +2.0 m above car origin (~+1.42 m above headlamp lens) for road N.L.
       highp vec3 to_hl_n = (origin + up * 1.42) - v_position;
       float facing = clamp(dot(n, vec3(normalize(to_hl_n))), 0.0, 1.0);
+      float gobo_w = 1.0;
       if (kWorldNextGen && (uint(frame.nextgen_flags.x + 0.5) & 16384u) != 0u) {
-        // FH2 XB1 headlight shadow/horizon occlusion + live 2x2 512x512 D32 spot-shadow atlas 4-tap PCF.
+        // FH2 XB1 headlight shadow/horizon occlusion + live 2x2 512x512 D32 spot-shadow atlas 4-tap PCF + analytic gobo.
         float geom_vis = smoothstep(-0.04, 0.14, dot(n_geom, vec3(normalize(origin - v_position))));
         int hl_tile = int(floor(headlights.beams[i].color.w + 0.5));
         if (hl_tile >= 0 && hl_tile < 4 && headlights.count_night.w > 0.5) {
           highp vec3 hl_pos = v_position + n_geom * 0.08;
-          highp vec4 sc = headlights.shadow_vp[hl_tile] * vec4(hl_pos, 1.0);
-          if (sc.w > 0.1) {
-            highp vec2 suv = sc.xy / sc.w * 0.5 + 0.5;
-            highp float sz = sc.z / sc.w;
-            if (suv.x > 0.004 && suv.x < 0.996 && suv.y > 0.004 && suv.y < 0.996 && sz > 0.001 && sz < 0.999) {
-              vec2 tile_org = vec2(float(hl_tile & 1), float((hl_tile >> 1) & 1)) * 0.5;
-              vec2 auv = tile_org + clamp(vec2(suv), vec2(0.003), vec2(0.997)) * 0.5;
-              float ref_z = clamp(float(sz) - (0.0004 + 0.0006 * (1.0 - facing)), 0.0, 1.0);
-              vec2 tx = vec2(1.0 / 1024.0);
-              float pcf = 0.25 * (texture(headlight_shadow_atlas, vec3(auv + vec2(-tx.x, -tx.y), ref_z)) +
-                                  texture(headlight_shadow_atlas, vec3(auv + vec2(tx.x, -tx.y), ref_z)) +
-                                  texture(headlight_shadow_atlas, vec3(auv + vec2(-tx.x, tx.y), ref_z)) +
-                                  texture(headlight_shadow_atlas, vec3(auv + vec2(tx.x, tx.y), ref_z)));
-              geom_vis *= pcf;
-            }
-          }
+          geom_vis *= xb1_eval_headlight_atlas_pcf(headlight_shadow_atlas, headlights.shadow_vp[hl_tile], hl_pos,
+                                                   hl_tile, facing);
         }
         facing *= geom_vis;
+        gobo_w = xb1_eval_headlight_gobo(buv);
       }
-      vec3 beam_l = min(ck * headlights.beams[i].color.rgb * (att * near_fade * headlights.beams[i].dir_power.w), vec3(4.0));
+      vec3 beam_l = min(ck * headlights.beams[i].color.rgb * (att * near_fade * gobo_w * headlights.beams[i].dir_power.w), vec3(4.0));
       hl_sum += beam_l * facing;
     }
     colour += albedo_shaded * hl_sum * hl_night * draw.up.w;
+  }
+
+  // FH2 Xbox One Clustered Forward+ dynamic local lights (streetlamps, brake/festival lights; 0 cost on Retail Pure).
+  if (kWorldNextGen && !kEnvProbe && !kWorldDayOnly && fplus.grid_dims.w > 0u && (flags & kFlagBillboard) == 0u) {
+    uint cid = xb1_eval_cluster_id(gl_FragCoord.xy, v_position, frame.eye.xyz, fplus.cam_fwd_near.xyz,
+                                   fplus.cam_fwd_near.w, fplus.depth_params, fplus.grid_dims);
+    uint packed = fplus.cluster_grid[min(cid, 3071u)];
+    uint c_off = packed >> 8u;
+    uint c_cnt = min(packed & 0xFFu, 32u);
+    if (c_cnt > 0u) {
+      mediump vec3 fp_diff = vec3(0.0);
+      mediump vec3 fp_spec = vec3(0.0);
+      mediump float fp_spec_pow = is_road_pix ? 24.0 : 14.0;
+      mediump float fp_spec_gain =
+          is_road_pix ? (0.28 * road_layer_spec * road_spec_mod * spec_mask)
+                      : (refl_strength > 0.01 ? (0.35 * refl_mask) : (has_real_spec ? (0.12 * spec_mask) : 0.0));
+      for (uint ci = 0u; ci < c_cnt; ++ci) {
+        uint li = fplus.cluster_indices[min(c_off + ci, 16383u)];
+        if (li >= 64u) continue;
+        Xb1LightGpu L = fplus.lights[li];
+        highp vec3 to_l = L.pos_radius.xyz - v_position;
+        highp float d2 = dot(to_l, to_l);
+        highp float r = max(L.pos_radius.w, 0.25);
+        highp float r2 = r * r;
+        if (d2 >= r2 || d2 < 1e-4) continue;
+        highp float dist = sqrt(d2);
+        vec3 ldir = vec3(to_l / dist);
+        float ltype = float(L.color_type.w);
+        if (ltype >= 2.5 || L.spot_params.z < -1.5) continue;  // Rain-only mirrored headlight cone
+        float spot_w = 1.0;
+        if (ltype >= 1.5) {
+          float ang = dot(-ldir, vec3(L.dir_cos.xyz));
+          float outer_c = float(L.dir_cos.w);
+          if (ang <= outer_c) continue;
+          float inner_c = max(float(L.spot_params.x), outer_c + 0.02);
+          spot_w = smoothstep(outer_c, inner_c, ang);
+          int stile = int(floor(L.spot_params.z + 0.5));
+          if (stile >= 0 && stile < 4 && headlights.count_night.w > 0.5) {
+            spot_w *= xb1_eval_headlight_atlas_pcf(headlight_shadow_atlas, headlights.shadow_vp[stile],
+                                                   v_position + n_geom * 0.08, stile, max(dot(n, ldir), 0.0));
+          }
+          if (spot_w <= 0.002) continue;
+        }
+        mediump float ratio = float(d2 / r2);
+        mediump float win = clamp(1.0 - ratio * ratio, 0.0, 1.0);
+        mediump float att = (win * win) / float(1.0 + max(float(L.spot_params.w), 0.016) * d2);
+        mediump float ndl_l = (ltype > 0.5 && ltype < 1.5) ? (0.45 + 0.55 * max(dot(n, ldir), 0.0))
+                                                           : max(dot(n, ldir), 0.0);
+        if (ndl_l <= 0.001) continue;
+        mediump vec3 lcol = vec3(L.color_type.rgb) * (att * spot_w);
+        fp_diff += lcol * ndl_l;
+        if (!kMobileFast && fp_spec_gain > 0.005 && L.spot_params.y > 0.005) {
+          vec3 H_l = safe_half_vec(ldir, view);
+          mediump float nh_l = clamp(dot(n, H_l), 0.0, 1.0);
+          fp_spec += lcol * float(safe_spec_pow(nh_l, fp_spec_pow)) * (fp_spec_gain * ndl_l * float(L.spot_params.y));
+        }
+      }
+      colour += (albedo_shaded * fp_diff + fp_spec) * ao * draw.up.w;
+    }
   }
 
   // Dynamic vehicle point lights (brake, reverse, backfire spill) on nearby roads, walls & tunnels (WLD-07).

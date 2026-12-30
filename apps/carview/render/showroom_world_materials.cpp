@@ -2,6 +2,8 @@
 #include "render/player_motion_pass.h"
 #include "render/world_cubemap_upload.h"
 #include "render/world_material_ssbo.h"
+#include "render/xb1_forward_plus.h"
+#include "render/xb1_shadow_pass.h"
 #include "showroom.h"
 
 #include <cmath>
@@ -27,12 +29,15 @@ bool Showroom::init_world_materials_gpu(std::string& error) {
   }
   sync_world_materials_ssbo();
   if (!HeadlightShadowGpu::init(*this, error)) return false;
+  if (!Xb1ForwardPlus::init(*this, error)) return false;
   PlayerMotionPass::register_showroom(*this);
   return true;
 }
 
 void Showroom::destroy_world_materials_gpu() {
   PlayerMotionPass::unregister_showroom(*this);
+  Xb1ShadowPass::destroy(*this);
+  Xb1ForwardPlus::destroy(*this);
   HeadlightShadowGpu::destroy(*this);
   {
     std::lock_guard<std::mutex> lock(g_world_mat_gen_mutex);
@@ -129,14 +134,25 @@ void Showroom::write_world_mat_bindings(VkDescriptorSet dst, VkImageView fallbac
     for (auto& ci : cube_infos) ci = {sampler_, fb, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
   }
   VkSampler hl_samp = r_.shadow_sampler_ ? r_.shadow_sampler_ : sampler_;
-  VkImageView hl_view = r_.depth_resolved_view();
+  VkImageView hl_view = VK_NULL_HANDLE;
   if (!HeadlightShadowGpu::descriptor_for(this, hl_samp, hl_view)) {
     HeadlightShadowGpu::descriptor_for_renderer(&r_, hl_samp, hl_view);
   }
   VkDescriptorImageInfo hl_info{hl_samp, hl_view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
   const VkImageView ssr_view = gpu_textures_.size() > 1 ? gpu_textures_[1].view : VK_NULL_HANDLE;
   VkDescriptorImageInfo ssr_info{sampler_, ssr_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-  VkWriteDescriptorSet w[4]{};
+  VkBuffer fp_buf = empty_inst_ssbo_.buffer;
+  VkDeviceSize fp_off = 0u, fp_rng = VK_WHOLE_SIZE;
+  if (!Xb1ForwardPlus::descriptor_for(this, slot, fp_buf, fp_off, fp_rng)) {
+    Xb1ForwardPlus::descriptor_for_renderer(&r_, slot, fp_buf, fp_off, fp_rng);
+  }
+  VkDescriptorBufferInfo fp_info{fp_buf, fp_off, fp_rng};
+  VkSampler xb1_cmp = VK_NULL_HANDLE, xb1_raw = VK_NULL_HANDLE;
+  VkImageView xb1_sh_v = VK_NULL_HANDLE;
+  const bool use_xb1_sh = Xb1ShadowPass::descriptor_for(this, xb1_cmp, xb1_raw, xb1_sh_v);
+  VkDescriptorImageInfo xb1_sh_cmp{xb1_cmp, xb1_sh_v, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+  VkDescriptorImageInfo xb1_sh_raw{xb1_raw, xb1_sh_v, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+  VkWriteDescriptorSet w[7]{};
   uint32_t wn = 0u;
   w[wn] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
   w[wn].dstSet = dst, w[wn].dstBinding = 12u, w[wn].descriptorCount = 1u;
@@ -156,6 +172,22 @@ void Showroom::write_world_mat_bindings(VkDescriptorSet dst, VkImageView fallbac
     w[wn] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     w[wn].dstSet = dst, w[wn].dstBinding = 15u, w[wn].descriptorCount = 1u;
     w[wn].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, w[wn].pImageInfo = &ssr_info;
+    ++wn;
+  }
+  if (fp_buf) {
+    w[wn] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    w[wn].dstSet = dst, w[wn].dstBinding = 16u, w[wn].descriptorCount = 1u;
+    w[wn].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, w[wn].pBufferInfo = &fp_info;
+    ++wn;
+  }
+  if (use_xb1_sh) {
+    w[wn] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    w[wn].dstSet = dst, w[wn].dstBinding = 2u, w[wn].descriptorCount = 1u;
+    w[wn].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, w[wn].pImageInfo = &xb1_sh_cmp;
+    ++wn;
+    w[wn] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    w[wn].dstSet = dst, w[wn].dstBinding = 11u, w[wn].descriptorCount = 1u;
+    w[wn].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, w[wn].pImageInfo = &xb1_sh_raw;
     ++wn;
   }
   vkUpdateDescriptorSets(r_.device_, wn, w, 0u, nullptr);

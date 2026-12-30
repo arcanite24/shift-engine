@@ -2,6 +2,7 @@
 #include <chrono>
 #include <cstring>
 #include "render/headlight_shadow_gpu.h"
+#include "render/xb1_shadow_pass.h"
 #include "renderer_internal.h"
 
 #include "fxaa_frag_spv.h"
@@ -670,8 +671,9 @@ void Renderer::update_modern_descriptors() {
       hiz_nearest,
       {post_sampler_, ssr_raw_.view ? ssr_raw_.view : ssr_fb, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
   };
-  const VkImageView vol_sh_view = (shadow_map_.view && shadow_sampler_) ? shadow_map_.view : depth_v;
-  const VkSampler vol_sh_samp = shadow_sampler_ ? shadow_sampler_ : post_depth_sampler_;
+  VkImageView vol_sh_view = (shadow_map_.view && shadow_sampler_) ? shadow_map_.view : depth_v;
+  VkSampler vol_sh_samp = shadow_sampler_ ? shadow_sampler_ : post_depth_sampler_;
+  Xb1ShadowPass::descriptor_for_renderer(this, vol_sh_samp, vol_sh_view);
   VkSampler hl_sh_samp = vol_sh_samp;
   VkImageView hl_sh_view = depth_v;
   HeadlightShadowGpu::descriptor_for_renderer(this, hl_sh_samp, hl_sh_view);

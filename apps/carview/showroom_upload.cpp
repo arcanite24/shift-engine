@@ -14,9 +14,9 @@
 #include "render/spectator_gpu_buffer.h"
 #include "render/world_material_residency.h"
 #include "render/world_upload_scheduler.h"
+#include "render/xb1_shadow_pass.h"
 #include "showroom_internal.h"
 namespace carview {
-
 bool Showroom::upload(std::string& error) {
   modern::WorldMemoryBudget mem_budget =
       modern::choose_world_memory_budget(r_.device_local_bytes(), low_memory_mode_, reflection_rate_);
@@ -988,7 +988,7 @@ bool Showroom::upload(std::string& error) {
       write_frame_ubo(shadow_frame_buffer_, fslot, shadow_frame_);
       if (shadow_frame_mid_buffer_.ready()) write_frame_ubo(shadow_frame_mid_buffer_, fslot, shadow_frame_mid_);
       if (shadow_frame_far_buffer_.ready()) write_frame_ubo(shadow_frame_far_buffer_, fslot, shadow_frame_far_);
-      record_shadow(cmd);
+      if (!Xb1ShadowPass::record_nextgen_shadows(*this, cmd, fslot)) record_shadow(cmd);
       r_.mark(cmd, "shadows");
     }
     HeadlightShadowGpu::record_depth_pass(*this, cmd, fslot);

@@ -14,7 +14,6 @@
 #endif
 
 namespace carview::motion_math {
-
 inline void mat4_identity(float out[16]) {
   std::memset(out, 0, 16 * sizeof(float));
   out[0] = out[5] = out[10] = out[15] = 1.0f;
@@ -1474,6 +1473,8 @@ class Renderer {
   FrameTimings last_frame_timings_{};
   friend class Showroom;
   friend struct HeadlightShadowGpu;
+  friend struct Xb1ShadowPass;
+  friend struct Xb1ForwardPlus;
   friend class WorldGpu;
   friend class RtScene;
   friend class RtPipeline;
@@ -1485,5 +1486,4 @@ class Renderer {
                                                        void*);
 };
 }  // namespace carview
-
 #endif  // CARVIEW_MOTION_MATH_ONLY

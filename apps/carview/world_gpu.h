@@ -62,6 +62,20 @@ class WorldGpu {
   VkBuffer index_buffer() const { return indices_.buffer; }
   VkDescriptorSetLayout bindless_layout() const { return bindless_layout_; }
   VkDescriptorSet bindless_set() const { return bindless_set_; }
+  VkPipelineLayout pipeline_layout() const { return layout_; }
+  bool has_active_indirect() const {
+    return ready_ && active_gen_ >= 0 && slots_[recorded_slot_].used && table_gens_[size_t(active_gen_)].rows > 0u;
+  }
+  VkDescriptorSet active_table_set() const {
+    return (active_gen_ >= 0) ? table_gens_[size_t(active_gen_)].set : VK_NULL_HANDLE;
+  }
+  VkDescriptorSet active_vis_set() const { return slots_[recorded_slot_].vis_set; }
+  VkBuffer active_commands_buffer() const { return slots_[recorded_slot_].commands.buffer; }
+  VkBuffer active_counts_buffer() const { return slots_[recorded_slot_].counts.buffer; }
+  uint32_t active_batch_cap(uint32_t batch) const {
+    if (active_gen_ < 0 || batch >= gpuworld::kBatchCount) return 0u;
+    return std::min(table_gens_[size_t(active_gen_)].batch_rows[batch], kMaxPerBatch);
+  }
   gpuworld::ResidentSet& resident() { return resident_; }
   struct Copy {
     VkDeviceSize src, dst, size;

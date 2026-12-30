@@ -110,6 +110,24 @@ layout(std430, set = 0, binding = 12) readonly buffer WorldMaterials { WorldMate
 layout(set = 0, binding = 13) uniform samplerCube world_cubemaps[4];
 layout(set = 0, binding = 14) uniform sampler2DShadow headlight_shadow_atlas;
 layout(set = 0, binding = 15) uniform sampler2D xb1_ssr_prefiltered;
+struct Xb1LightGpu {
+  highp vec4 pos_radius;
+  highp vec4 dir_cos;
+  highp vec4 color_type;
+  highp vec4 spot_params;
+};
+layout(std430, set = 0, binding = 16) readonly buffer Xb1ForwardPlusBuf {
+  uvec4 grid_dims;             // x=nx(16), y=ny(8), z=nz(24), w=active_light_count(0..64)
+  highp vec4 depth_params;     // x=log_scale, y=log_bias, z=inv_width, w=inv_height
+  highp vec4 cam_fwd_near;     // xyz=camera forward unit dir, w=near_plane
+  highp vec4 shadow_params;    // x=csm4_active, y=pssm_active, z=csm3_bias, w=pssm_inv_size
+  highp vec4 pssm_biases;      // x=pssm0_bias, y=pssm1_bias, z=pssm2_bias, w=border_blend_width
+  highp mat4 csm3_matrix;      // World CSM cascade 3 (4th cascade)
+  highp mat4 pssm_matrix[3];   // Hero Car PSSM cascades 0..2
+  Xb1LightGpu lights[64];      // Clustered Forward+ lights
+  uint cluster_grid[3072];     // 16*8*24 packed (offset_24b << 8u) | count_8b
+  uint cluster_indices[16384]; // Flat index list into lights[]
+} fplus;
 
 const uint kWmfSpecIsNormB = 1u << 0u, kWmfSplatGreen = 1u << 1u, kWmfFoliage = 1u << 2u,
            kWmfNm1Only = 1u << 3u, kWmfWaterCube = 1u << 4u, kWmfRoadModulate = 1u << 9u,
@@ -734,7 +752,67 @@ float sun_shadow_fast_1tap(highp vec3 p, mediump vec3 n, bool fast_1tap) {
   return 1.0;
 }
 
+// FH2 Xbox One 16-tap gather4_c tent PCF: (1-fx, 1, 1, fx) x (1-fy, 1, 1, fy) * (1/9).
+float xb1_sample_csm_tent16(highp vec4 sc, highp float layer, highp float inv_size) {
+  highp vec2 uv = sc.xy * 0.5 + 0.5;
+  highp float sz = 1.0 / max(inv_size, 1e-6);
+  highp vec2 tc = clamp(uv, vec2(inv_size * 1.5), vec2(1.0 - inv_size * 1.5)) * sz - 0.5;
+  highp vec2 base = floor(tc);
+  highp vec2 f = clamp(tc - base, vec2(0.0), vec2(1.0));
+  highp vec4 g00 = textureGather(shadow_map, vec3(base * inv_size, layer), sc.z);
+  highp vec4 g10 = textureGather(shadow_map, vec3((base + vec2(2.0, 0.0)) * inv_size, layer), sc.z);
+  highp vec4 g01 = textureGather(shadow_map, vec3((base + vec2(0.0, 2.0)) * inv_size, layer), sc.z);
+  highp vec4 g11 = textureGather(shadow_map, vec3((base + vec2(2.0, 2.0)) * inv_size, layer), sc.z);
+  highp float w0x = 1.0 - f.x, w3x = f.x;
+  highp float r0 = (g00.w * w0x + g00.z + g10.w + g10.z * w3x) * (1.0 - f.y);
+  highp float r1 = (g00.x * w0x + g00.y + g10.x + g10.y * w3x);
+  highp float r2 = (g01.w * w0x + g01.z + g11.w + g11.z * w3x);
+  highp float r3 = (g01.x * w0x + g01.y + g11.x + g11.y * w3x) * f.y;
+  return clamp(float((r0 + r1 + r2 + r3) * 0.11111111), 0.0, 1.0);
+}
+
+// FH2 Xbox One 4-cascade World CSM + 5% border blend + 16-tap tent PCF (zero cost on Retail Pure).
+float sun_shadow_xb1_csm4(highp vec3 p, vec3 n) {
+  if (frame.shadow.x < 0.5) return 1.0;
+  highp float inv_sz = frame.shadow.y;
+  highp float bw = max(fplus.pssm_biases.w, 0.01);
+  highp vec3 nh = vec3(n);
+  highp float ndl_sh = clamp(dot(n, draw.sun.xyz), 0.0, 1.0);
+  highp float slope_k = 1.0 + 1.2 * (1.0 - ndl_sh);
+
+  highp vec4 sc[4];
+  sc[0] = frame.shadow_matrix * vec4(p + nh * (frame.shadow_bias.x * slope_k), 1.0);
+  sc[1] = frame.shadow_matrix_mid * vec4(p + nh * (frame.shadow_mid_bias.x * slope_k), 1.0);
+  sc[2] = frame.shadow_matrix_far * vec4(p + nh * (frame.shadow_far_bias.x * slope_k), 1.0);
+  sc[3] = fplus.csm3_matrix * vec4(p + nh * (fplus.shadow_params.z * slope_k), 1.0);
+
+  for (int ci = 0; ci < 4; ++ci) {
+    highp vec2 uv = sc[ci].xy * 0.5 + 0.5;
+    highp float edge = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
+    if (edge > 0.0 && sc[ci].z > 0.0 && sc[ci].z < 1.0) {
+      float curr = xb1_sample_csm_tent16(sc[ci], float(ci), inv_sz);
+      if (edge < bw) {
+        float w_curr = clamp(float(edge / bw), 0.0, 1.0);
+        if (ci < 3) {
+          highp vec2 nuv = sc[ci + 1].xy * 0.5 + 0.5;
+          highp float nedge = min(min(nuv.x, nuv.y), min(1.0 - nuv.x, 1.0 - nuv.y));
+          float nxt = (nedge > 0.0 && sc[ci + 1].z > 0.0 && sc[ci + 1].z < 1.0)
+                          ? xb1_sample_csm_tent16(sc[ci + 1], float(ci + 1), inv_sz)
+                          : 1.0;
+          return mix(nxt, curr, w_curr);
+        }
+        return mix(1.0, curr, w_curr);
+      }
+      return curr;
+    }
+  }
+  return 1.0;
+}
+
 float sun_shadow(highp vec3 p, vec3 n, bool allow_pcss, bool fast_1tap) {
+  if (kWorldNextGen && fplus.shadow_params.x > 0.5 && !kMobileFast) {
+    return sun_shadow_xb1_csm4(p, n);
+  }
   if (kMobileFast && !kThreeCascades) return sun_shadow_fast_1tap(p, n, fast_1tap);
   highp vec4 sc, sc2;
   highp float layer, layer2;

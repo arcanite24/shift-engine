@@ -1,0 +1,151 @@
+#version 450
+precision highp int;
+precision highp float;
+// FH2 Xbox One (Durango ForzaTech) Clustered Forward+ 3D Light Culling Compute Shader
+// (blob_158 / blob_160 4x4x4 workgroup equivalent).
+// Logarithmic depth slicing: slice = floor(log2(z) * log_scale + log_bias).
+// Packs (offset_24b << 8u) | (count_8b) per cluster into cluster_grid[] indexing cluster_indices[].
+
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+
+struct Xb1LightGpu {
+  vec4 pos_radius;   // xyz render-space pos, w radius (m)
+  vec4 dir_cos;      // xyz unit spot dir (render space), w cos(outer_half_angle) (<-1.5 for point)
+  vec4 color_type;   // rgb linear HDR intensity, w type (0=Point, 1=PointAmbient, 2=Spot, 3=SpotSimple)
+  vec4 spot_params;  // x cos(inner_half_angle), y spec_scale, z shadow_tile (-1=none), w atten_k
+};
+
+layout(std430, set = 0, binding = 0) buffer Xb1ForwardPlusBuf {
+  uvec4 grid_dims;             // x=nx(16), y=ny(8), z=nz(24), w=active_light_count(0..64)
+  vec4 depth_params;           // x=log_scale, y=log_bias, z=inv_width, w=inv_height
+  vec4 cam_fwd_near;           // xyz=camera forward unit dir, w=near_plane
+  vec4 shadow_params;          // x=csm4_active, y=pssm_active, z=csm3_bias, w=pssm_inv_size
+  vec4 pssm_biases;            // x=pssm0_bias, y=pssm1_bias, z=pssm2_bias, w=border_blend_width
+  mat4 csm3_matrix;            // World CSM cascade 3
+  mat4 pssm_matrix[3];         // Hero Car PSSM cascades 0..2
+  Xb1LightGpu lights[64];      // Active dynamic lights (Point / PointAmbient / Spot / SpotSimple)
+  uint cluster_grid[3072];     // 16*8*24 packed (offset_24b << 8u) | count_8b
+  uint cluster_indices[16384]; // Flat index list into lights[]
+} fplus;
+
+layout(std430, set = 0, binding = 1) buffer Xb1ClusterCounter {
+  uint index_cursor;
+} counter;
+
+layout(push_constant) uniform CullPc {
+  vec4 eye_tanx;    // xyz camera eye (render space), w tan_half_fov_x
+  vec4 right_tany;  // xyz camera right unit dir, w tan_half_fov_y
+  vec4 down_far;    // xyz camera down unit dir (+Y Vulkan NDC), w far_plane
+} pc;
+
+const uint kMaxLightsPerCluster = 32u;
+const uint kMaxClusterIndices = 16384u;
+
+float sq_dist_point_aabb(vec3 pt, vec3 bmin, vec3 bmax) {
+  vec3 d = max(max(bmin - pt, pt - bmax), vec3(0.0));
+  return dot(d, d);
+}
+
+bool light_intersects_cluster(Xb1LightGpu l, vec3 bmin, vec3 bmax, vec3 eye, vec3 right_v, vec3 down_v, vec3 fwd_v) {
+  float radius = l.pos_radius.w;
+  if (radius <= 0.01) return false;
+  vec3 rel = l.pos_radius.xyz - eye;
+  vec3 p_v = vec3(dot(rel, right_v), dot(rel, down_v), dot(rel, fwd_v));
+
+  // For spotlights (type >= 2), compute tight bounding sphere around the cone when half-angle < 60 deg.
+  float ltype = l.color_type.w;
+  if (ltype >= 1.5 && l.dir_cos.w > 0.5) {
+    vec3 d_v = vec3(dot(l.dir_cos.xyz, right_v), dot(l.dir_cos.xyz, down_v), dot(l.dir_cos.xyz, fwd_v));
+    float cos_a = clamp(l.dir_cos.w, 0.5, 0.9999);
+    float sin_a = sqrt(max(1.0 - cos_a * cos_a, 0.0));
+    float tan_a = sin_a / cos_a;
+    // Tight cone bounding sphere: center = apex + d * (R / (2*cos^2)) if cos > 0.707, else apex + d * R*cos
+    float center_d = (cos_a > 0.70710678) ? (radius / (2.0 * cos_a * cos_a)) : (radius * cos_a);
+    float sph_r = (cos_a > 0.70710678) ? center_d : (radius * sin_a);
+    sph_r = min(sph_r, radius);
+    center_d = min(center_d, radius);
+    vec3 sph_c = p_v + d_v * center_d;
+    if (sq_dist_point_aabb(sph_c, bmin, bmax) > sph_r * sph_r) return false;
+    // Also reject if the entire cluster AABB lies strictly behind the spotlight apex plane.
+    vec3 far_corner = vec3(d_v.x >= 0.0 ? bmax.x : bmin.x,
+                           d_v.y >= 0.0 ? bmax.y : bmin.y,
+                           d_v.z >= 0.0 ? bmax.z : bmin.z);
+    if (dot(far_corner - p_v, d_v) < -0.25) return false;
+    return true;
+  }
+
+  // Point / PointAmbient / wide Spot: exact sphere-vs-view-AABB test.
+  return sq_dist_point_aabb(p_v, bmin, bmax) <= radius * radius;
+}
+
+void main() {
+  uvec3 gid = gl_GlobalInvocationID;
+  uint nx = max(fplus.grid_dims.x, 1u);
+  uint ny = max(fplus.grid_dims.y, 1u);
+  uint nz = max(fplus.grid_dims.z, 1u);
+  if (gid.x >= nx || gid.y >= ny || gid.z >= nz) return;
+
+  uint cid = (gid.z * ny + gid.y) * nx + gid.x;
+  uint light_count = min(fplus.grid_dims.w, 64u);
+  if (light_count == 0u) {
+    fplus.cluster_grid[cid] = 0u;
+    return;
+  }
+
+  float log_scale = max(fplus.depth_params.x, 1e-4);
+  float log_bias = fplus.depth_params.y;
+  float z_near = max(fplus.cam_fwd_near.w, 0.05);
+  float z_far = max(pc.down_far.w, z_near + 1.0);
+  float z0 = clamp(exp2((float(gid.z) - log_bias) / log_scale), z_near, z_far);
+  float z1 = clamp(exp2((float(gid.z + 1u) - log_bias) / log_scale), z0, z_far);
+
+  float ndc_x0 = (float(gid.x) / float(nx)) * 2.0 - 1.0;
+  float ndc_x1 = (float(gid.x + 1u) / float(nx)) * 2.0 - 1.0;
+  float ndc_y0 = (float(gid.y) / float(ny)) * 2.0 - 1.0;
+  float ndc_y1 = (float(gid.y + 1u) / float(ny)) * 2.0 - 1.0;
+
+  float tx = max(pc.eye_tanx.w, 0.05);
+  float ty = max(pc.right_tany.w, 0.05);
+  float x0_n = ndc_x0 * tx * z0, x1_n = ndc_x1 * tx * z0;
+  float x0_f = ndc_x0 * tx * z1, x1_f = ndc_x1 * tx * z1;
+  float y0_n = ndc_y0 * ty * z0, y1_n = ndc_y1 * ty * z0;
+  float y0_f = ndc_y0 * ty * z1, y1_f = ndc_y1 * ty * z1;
+
+  vec3 bmin = vec3(min(min(x0_n, x1_n), min(x0_f, x1_f)),
+                   min(min(y0_n, y1_n), min(y0_f, y1_f)),
+                   z0);
+  vec3 bmax = vec3(max(max(x0_n, x1_n), max(x0_f, x1_f)),
+                   max(max(y0_n, y1_n), max(y0_f, y1_f)),
+                   z1);
+
+  vec3 eye = pc.eye_tanx.xyz;
+  vec3 right_v = pc.right_tany.xyz;
+  vec3 down_v = pc.down_far.xyz;
+  vec3 fwd_v = fplus.cam_fwd_near.xyz;
+
+  uint local_idx[kMaxLightsPerCluster];
+  uint count = 0u;
+  for (uint i = 0u; i < light_count; ++i) {
+    if (light_intersects_cluster(fplus.lights[i], bmin, bmax, eye, right_v, down_v, fwd_v)) {
+      if (count < kMaxLightsPerCluster) {
+        local_idx[count++] = i;
+      }
+    }
+  }
+
+  if (count == 0u) {
+    fplus.cluster_grid[cid] = 0u;
+    return;
+  }
+
+  uint offset = atomicAdd(counter.index_cursor, count);
+  if (offset >= kMaxClusterIndices) {
+    fplus.cluster_grid[cid] = 0u;
+    return;
+  }
+  uint write_n = min(count, kMaxClusterIndices - offset);
+  for (uint k = 0u; k < write_n; ++k) {
+    fplus.cluster_indices[offset + k] = local_idx[k];
+  }
+  fplus.cluster_grid[cid] = ((offset & 0xFFFFFFu) << 8u) | (write_n & 0xFFu);
+}

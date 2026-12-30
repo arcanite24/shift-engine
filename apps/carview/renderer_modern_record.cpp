@@ -1,9 +1,9 @@
-#include "render/player_motion_pass.h"
-#include "renderer_internal.h"
-
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include "render/headlight_shadow_gpu.h"
+#include "render/player_motion_pass.h"
+#include "renderer_internal.h"
 
 namespace carview {
 
@@ -230,7 +230,7 @@ void Renderer::record_volumetric(VkCommandBuffer cmd) {
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vol_layout_, 0, 1, &set, 1, &vol_dyn_off);
     struct {
       float proj_params[4], vol_params[4];
-    } pc = {{cam_near_, cam_far_, options_.reverse_z ? 1.0f : 0.0f, 0.0f},
+    } pc = {{cam_near_, cam_far_, options_.reverse_z ? 1.0f : 0.0f, HeadlightShadowGpu::volumetric_mist_opacity(this)},
             {steps, 1.0f / float(std::max(1u, vol_width_)), mode, 1.0f / float(std::max(1u, vol_height_))}};
     vkCmdPushConstants(cmd, vol_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
     vkCmdDraw(cmd, 3, 1, 0, 0);

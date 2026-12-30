@@ -39,7 +39,7 @@ layout(set = 0, binding = 3) uniform VolumetricUbo {
 } vol;
 
 layout(push_constant) uniform VolPush {
-  vec4 proj_params;  // x = near_plane, y = far_plane, z = reverse_z (0/1), w = unused
+  vec4 proj_params;  // x = near_plane, y = far_plane, z = reverse_z (0/1), w = rain_mist_opacity [0..1] (0 on Retail)
   vec4 vol_params;   // x = steps (16/24), y = 1/w, z = mode (0=march, 1=denoise), w = 1/h
 } pc;
 
@@ -250,31 +250,9 @@ void main() {
         float cone_cos = vol.beams[bi].color_cos.w;
         if (ang_cos <= cone_cos) continue;
 
-        // 3-tap screen-space depth occlusion along the segment (orig -> P) using linear
-        // clip-space interpolation. Ignores immediate foreground self-occlusion (< 7.5 m)
-        // closer than both endpoints so the player car roof/hood never blocks its own beams in chase cam.
-        float beam_vis = 1.0;
-        vec4 oc = beam_oc[bi];
-        float depth_o = (oc.w > 0.05) ? linear_depth_m(oc.z / oc.w) : 0.0;
-        float min_end_d = min(depth_o, depth_p);
-        const float kProbes[3] = float[3](0.25, 0.55, 0.82);
-        for (int pi = 0; pi < 3; ++pi) {
-          vec4 qc = mix(oc, pc_p, kProbes[pi]);
-          if (qc.w <= 0.1) continue;
-          vec2 quv = (qc.xy / qc.w) * 0.5 + 0.5;
-          if (quv.x <= 0.002 || quv.x >= 0.998 || quv.y <= 0.002 || quv.y >= 0.998) continue;
-          float qz = texture(depth_tex, quv).r;
-          if (is_sky_z(qz)) continue;
-          float q_d = linear_depth_m(qc.z / qc.w);
-          float s_d = linear_depth_m(qz);
-          if (s_d < min_end_d - 0.35 && s_d < 7.5 && depth_o < depth_p) continue;
-          float bias = max(0.35, q_d * 0.035);
-          float occ = smoothstep(bias, bias + max(1.2, q_d * 0.08), q_d - s_d);
-          beam_vis *= (1.0 - occ);
-          if (beam_vis < 0.02) break;
-        }
-        if (beam_vis < 0.02) continue;
-        // Live 2x2 D32 headlight spot-shadow atlas occlusion for 3D volumetric headlight cones.
+        // Live 2x2 D32 headlight spot-shadow atlas occlusion takes sole authority when a shadow tile
+        // is assigned (eliminates double screen-space occlusion on Next-Gen); non-shadowed distant beams
+        // retain the 3-tap screen-space depth occlusion fallback cleanly.
         int hl_tile = -1;
         for (int ti = 0; ti < 4; ++ti) {
           if (abs(vol.hl_shadow_info[ti] - float(bi)) < 0.25) {
@@ -282,6 +260,8 @@ void main() {
             break;
           }
         }
+        float beam_vis = 1.0;
+        float gobo_w = 1.0;
         if (hl_tile >= 0) {
           vec4 sc = vol.hl_shadow_vp[hl_tile] * vec4(P, 1.0);
           if (sc.w > 0.1) {
@@ -290,8 +270,32 @@ void main() {
             if (suv.x > 0.004 && suv.x < 0.996 && suv.y > 0.004 && suv.y < 0.996 && sz > 0.001 && sz < 0.999) {
               vec2 tile_org = vec2(float(hl_tile & 1), float((hl_tile >> 1) & 1)) * 0.5;
               vec2 auv = tile_org + clamp(suv, vec2(0.003), vec2(0.997)) * 0.5;
-              beam_vis *= texture(headlight_shadow_atlas, vec3(auv, clamp(sz - 0.0006, 0.0, 1.0)));
+              beam_vis = texture(headlight_shadow_atlas, vec3(auv, clamp(sz - 0.0006, 0.0, 1.0)));
+              // Analytic XB1 gobo vertical cutoff so volumetric beam mist respects low-beam optics.
+              float cut_v = 0.44 - clamp((suv.x - 0.50) * 0.36, 0.0, 0.14);
+              gobo_w = mix(0.45, 1.0, smoothstep(cut_v - 0.08, cut_v + 0.06, suv.y));
             }
+          }
+        } else {
+          // 3-tap screen-space depth occlusion fallback for non-shadow-atlas beams (Retail/Ultra or distant cars).
+          vec4 oc = beam_oc[bi];
+          float depth_o = (oc.w > 0.05) ? linear_depth_m(oc.z / oc.w) : 0.0;
+          float min_end_d = min(depth_o, depth_p);
+          const float kProbes[3] = float[3](0.25, 0.55, 0.82);
+          for (int pi = 0; pi < 3; ++pi) {
+            vec4 qc = mix(oc, pc_p, kProbes[pi]);
+            if (qc.w <= 0.1) continue;
+            vec2 quv = (qc.xy / qc.w) * 0.5 + 0.5;
+            if (quv.x <= 0.002 || quv.x >= 0.998 || quv.y <= 0.002 || quv.y >= 0.998) continue;
+            float qz = texture(depth_tex, quv).r;
+            if (is_sky_z(qz)) continue;
+            float q_d = linear_depth_m(qc.z / qc.w);
+            float s_d = linear_depth_m(qz);
+            if (s_d < min_end_d - 0.35 && s_d < 7.5 && depth_o < depth_p) continue;
+            float bias = max(0.35, q_d * 0.035);
+            float occ = smoothstep(bias, bias + max(1.2, q_d * 0.08), q_d - s_d);
+            beam_vis *= (1.0 - occ);
+            if (beam_vis < 0.02) break;
           }
         }
         if (beam_vis < 0.02) continue;
@@ -304,10 +308,12 @@ void main() {
         float dist_w = pow(clamp(1.0 - dist / range, 0.0, 1.0), 1.8) / (1.0 + 0.028 * d2);
         // Balanced Mie scatter (gentle forward glow from cockpit, vivid beams from oncoming/chase).
         float beam_phase = 0.22 + 0.42 * hg_phase(dot(ray_dir, ldir), 0.48) + 0.65 * hg_phase(dot(-ray_dir, ldir), 0.52);
-        // Compress physical HDR candela power cleanly into atmospheric scattering range.
+        // Compress physical HDR candela power cleanly into atmospheric scattering range,
+        // coupled to WeatherManager.fxb Rain.MistOpacity [0..1] (0.0 on Retail Pure).
+        float mist_boost = 1.0 + clamp(pc.proj_params.w, 0.0, 1.0) * 1.85;
         float raw_p = max(vol.beams[bi].dir_power.w, 0.0);
-        float power = (min(raw_p, 2.0) * 0.35 + log2(1.0 + max(raw_p - 2.0, 0.0)) * 0.14) * night;
-        step_in += vol.beams[bi].color_cos.rgb * (cone_w * near_w * dist_w * beam_phase * power * beam_vis * 1.15);
+        float power = (min(raw_p, 2.0) * 0.35 + log2(1.0 + max(raw_p - 2.0, 0.0)) * 0.14) * night * mist_boost;
+        step_in += vol.beams[bi].color_cos.rgb * (cone_w * near_w * dist_w * beam_phase * power * beam_vis * gobo_w * 1.15);
       }
     }
 

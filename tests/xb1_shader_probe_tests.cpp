@@ -685,6 +685,7 @@ void test_slice1_lut8_bloom_and_exposure_probes(ui4_test::HeadlessVk& vk, int& f
 void test_slice2_sky_cloud_and_rainbow_probes(ui4_test::HeadlessVk& vk, int& fail_count);
 void test_slice3_weather_ssr_and_rain_probes(ui4_test::HeadlessVk& vk, int& fail_count);
 void test_slice4_pbr_clearcoat_flake_and_radiosity_probes(ui4_test::HeadlessVk& vk, int& fail_count);
+void test_slice5_shadow_and_forward_plus_probes(ui4_test::HeadlessVk& vk, int& fail_count);
 
 int main() {
   test_st5_preset_matrix_and_nc_s6_s7();
@@ -702,10 +703,12 @@ int main() {
   test_slice2_sky_cloud_and_rainbow_probes(vk, g_fail);
   test_slice3_weather_ssr_and_rain_probes(vk, g_fail);
   test_slice4_pbr_clearcoat_flake_and_radiosity_probes(vk, g_fail);
+  test_slice5_shadow_and_forward_plus_probes(vk, g_fail);
   vk.shutdown();
 
   if (g_fail == 0) {
-    std::printf("xb1_shader_probe_tests: ALL PASSED (Slice 0+1+2+3+4 GPU probes + NC-S4/S5/S6/S7/R1/R2/R7 verified)\n");
+    std::printf(
+        "xb1_shader_probe_tests: ALL PASSED (Slice 0+1+2+3+4+5 GPU probes + NC-S4/S5/S6/S7/R1/R2/R5/R7/R9 verified)\n");
     return 0;
   }
   std::fprintf(stderr, "xb1_shader_probe_tests: %d FAILURE(S)\n", g_fail);

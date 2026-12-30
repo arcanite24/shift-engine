@@ -18,6 +18,7 @@
 #include "render/nextgen_settings.h"
 #include "render/showroom_frame_ubo.h"
 #include "render/weather_state.h"
+#include "render/xb1_forward_plus.h"
 #include "render/xb1_tod_curves.h"
 #include "showroom_opaque_frag_spv.h"
 #include "showroom_vert_spv.h"
@@ -90,6 +91,7 @@ static_assert(sizeof(DrawPc) == 128u);
 struct HeadlightsUbo {
   float count_night[4]{};
   float beams[24 * 28]{};
+  float shadow_vp[4 * 16]{};
 };
 
 struct CarInstGpu {
@@ -134,15 +136,18 @@ struct ShowroomGpuHarness {
   VkDescriptorPool pool = VK_NULL_HANDLE;
   VkDescriptorSet set0 = VK_NULL_HANDLE, set1 = VK_NULL_HANDLE;
 
-  VkImage col_img = VK_NULL_HANDLE, cube_img = VK_NULL_HANDLE, tex_img = VK_NULL_HANDLE, sh_img = VK_NULL_HANDLE;
-  VmaAllocation col_al = nullptr, cube_al = nullptr, tex_al = nullptr, sh_al = nullptr;
-  VkImageView col_v = VK_NULL_HANDLE, cube_v = VK_NULL_HANDLE, tex_v = VK_NULL_HANDLE, sh_v = VK_NULL_HANDLE;
+  VkImage col_img = VK_NULL_HANDLE, cube_img = VK_NULL_HANDLE, tex_img = VK_NULL_HANDLE, sh_img = VK_NULL_HANDLE,
+          hl_sh_img = VK_NULL_HANDLE;
+  VmaAllocation col_al = nullptr, cube_al = nullptr, tex_al = nullptr, sh_al = nullptr, hl_sh_al = nullptr;
+  VkImageView col_v = VK_NULL_HANDLE, cube_v = VK_NULL_HANDLE, tex_v = VK_NULL_HANDLE, sh_v = VK_NULL_HANDLE,
+              hl_sh_v = VK_NULL_HANDLE;
 
-  VkBuffer ubo_b = VK_NULL_HANDLE, hl_b = VK_NULL_HANDLE, inst_b = VK_NULL_HANDLE, vb_b = VK_NULL_HANDLE;
+  VkBuffer ubo_b = VK_NULL_HANDLE, hl_b = VK_NULL_HANDLE, inst_b = VK_NULL_HANDLE, fp_b = VK_NULL_HANDLE,
+           vb_b = VK_NULL_HANDLE;
   VkBuffer cube_stg = VK_NULL_HANDLE, tex_stg = VK_NULL_HANDLE, rb_b = VK_NULL_HANDLE;
-  VmaAllocation ubo_al = nullptr, hl_al = nullptr, inst_al = nullptr, vb_al = nullptr;
+  VmaAllocation ubo_al = nullptr, hl_al = nullptr, inst_al = nullptr, fp_al = nullptr, vb_al = nullptr;
   VmaAllocation cube_stg_al = nullptr, tex_stg_al = nullptr, rb_al = nullptr;
-  void *ubo_m = nullptr, *hl_m = nullptr, *inst_m = nullptr, *vb_m = nullptr;
+  void *ubo_m = nullptr, *hl_m = nullptr, *inst_m = nullptr, *fp_m = nullptr, *vb_m = nullptr;
   void *cube_stg_m = nullptr, *tex_stg_m = nullptr, *rb_m = nullptr;
   bool static_inited = false;
 
@@ -195,9 +200,13 @@ struct ShowroomGpuHarness {
         mk_img(vk, VK_FORMAT_D32_SFLOAT, 1u, 1u, 3u, 0u,
                VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_VIEW_TYPE_2D_ARRAY,
                VK_IMAGE_ASPECT_DEPTH_BIT, sh_img, sh_al, sh_v) &&
+        mk_img(vk, VK_FORMAT_D32_SFLOAT, 1u, 1u, 1u, 0u,
+               VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_VIEW_TYPE_2D,
+               VK_IMAGE_ASPECT_DEPTH_BIT, hl_sh_img, hl_sh_al, hl_sh_v) &&
         mk_buf(vk, sizeof(carview::ShowroomFrame), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, ubo_b, ubo_al, ubo_m) &&
         mk_buf(vk, sizeof(HeadlightsUbo), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, hl_b, hl_al, hl_m) &&
         mk_buf(vk, sizeof(CarInstGpu), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, inst_b, inst_al, inst_m) &&
+        mk_buf(vk, sizeof(carview::Xb1ForwardPlusGpu), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, fp_b, fp_al, fp_m) &&
         mk_buf(vk, sizeof(ProbeVert) * 6u, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vb_b, vb_al, vb_m) &&
         mk_buf(vk, 6u * 8u, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, cube_stg, cube_stg_al, cube_stg_m) &&
         mk_buf(vk, 4u, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, tex_stg, tex_stg_al, tex_stg_m) &&
@@ -205,10 +214,11 @@ struct ShowroomGpuHarness {
     if (!ok_res) return false;
     std::memset(hl_m, 0, sizeof(HeadlightsUbo));
     std::memset(inst_m, 0, sizeof(CarInstGpu));
+    std::memset(fp_m, 0, sizeof(carview::Xb1ForwardPlusGpu));
     const uint8_t white_px[4] = {255u, 255u, 255u, 0u};
     std::memcpy(tex_stg_m, white_px, 4u);
 
-    const VkDescriptorSetLayoutBinding b0[12] = {
+    const VkDescriptorSetLayoutBinding b0[14] = {
         {0u, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1u, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {1u, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1u, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {2u, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1u, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
@@ -221,6 +231,8 @@ struct ShowroomGpuHarness {
         {9u, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1u, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {10u, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1u, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {11u, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1u, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {14u, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1u, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {16u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1u, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
     };
     const VkDescriptorSetLayoutBinding b1[5] = {
         {0u, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1u, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
@@ -230,7 +242,7 @@ struct ShowroomGpuHarness {
         {4u, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1u, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
     };
     VkDescriptorSetLayoutCreateInfo dci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    dci.bindingCount = 12u, dci.pBindings = b0;
+    dci.bindingCount = 14u, dci.pBindings = b0;
     if (vkCreateDescriptorSetLayout(vk.dev, &dci, nullptr, &set0_lay) != VK_SUCCESS) return false;
     dci.bindingCount = 5u, dci.pBindings = b1;
     if (vkCreateDescriptorSetLayout(vk.dev, &dci, nullptr, &set1_lay) != VK_SUCCESS) return false;
@@ -244,8 +256,8 @@ struct ShowroomGpuHarness {
 
     const VkDescriptorPoolSize ps[3] = {
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2u},
-        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1u},
-        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 14u},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2u},
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 15u},
     };
     VkDescriptorPoolCreateInfo dpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     dpci.maxSets = 2u, dpci.poolSizeCount = 3u, dpci.pPoolSizes = ps;
@@ -257,32 +269,34 @@ struct ShowroomGpuHarness {
     set0 = sets[0], set1 = sets[1];
 
     VkDescriptorBufferInfo bi_u{ubo_b, 0u, sizeof(carview::ShowroomFrame)}, bi_h{hl_b, 0u, sizeof(HeadlightsUbo)};
-    VkDescriptorBufferInfo bi_i{inst_b, 0u, sizeof(CarInstGpu)};
+    VkDescriptorBufferInfo bi_i{inst_b, 0u, sizeof(CarInstGpu)}, bi_fp{fp_b, 0u, sizeof(carview::Xb1ForwardPlusGpu)};
     VkDescriptorImageInfo ii_c{lin_smp, cube_v, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo ii_s{cmp_smp, sh_v, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo ii_sr{lin_smp, sh_v, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo ii_hl{cmp_smp, hl_sh_v, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo ii_t{lin_smp, tex_v, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkWriteDescriptorSet w[17]{};
+    VkWriteDescriptorSet w[19]{};
     auto set_b = [&](uint32_t idx, VkDescriptorSet ds, uint32_t bnd, VkDescriptorType ty,
                      const VkDescriptorBufferInfo* bi, const VkDescriptorImageInfo* ii) {
       w[idx] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, bnd, 0u, 1u, ty, ii, bi, nullptr};
     };
-    set_b(0, set0, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, &bi_u, nullptr);
-    set_b(1, set0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &ii_c);
-    set_b(2, set0, 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &ii_s);
-    set_b(3, set0, 3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &ii_t);
-    set_b(4, set0, 4, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, &bi_h, nullptr);
-    set_b(5, set0, 5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &ii_t);
-    set_b(6, set0, 6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &bi_i, nullptr);
-    set_b(7, set0, 7, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &ii_c);
-    set_b(8, set0, 8, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &ii_t);
-    set_b(9, set0, 9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &ii_t);
-    set_b(10, set0, 10, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &ii_t);
-    set_b(11, set0, 11, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &ii_sr);
+    set_b(0, set0, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, &bi_u, nullptr),
+        set_b(1, set0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &ii_c);
+    set_b(2, set0, 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &ii_s),
+        set_b(3, set0, 3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &ii_t);
+    set_b(4, set0, 4, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, &bi_h, nullptr),
+        set_b(5, set0, 5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &ii_t);
+    set_b(6, set0, 6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &bi_i, nullptr),
+        set_b(7, set0, 7, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &ii_c);
+    set_b(8, set0, 8, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &ii_t),
+        set_b(9, set0, 9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &ii_t);
+    set_b(10, set0, 10, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &ii_t),
+        set_b(11, set0, 11, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &ii_sr);
+    set_b(12, set0, 14, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &ii_hl),
+        set_b(13, set0, 16, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &bi_fp, nullptr);
     for (uint32_t k = 0u; k < 5u; ++k)
-      set_b(12u + k, set1, k, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &ii_t);
-    vkUpdateDescriptorSets(vk.dev, 17u, w, 0u, nullptr);
-
+      set_b(14u + k, set1, k, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &ii_t);
+    vkUpdateDescriptorSets(vk.dev, 19u, w, 0u, nullptr);
     return create_pipeline(vk);
   }
 
@@ -402,6 +416,18 @@ struct ShowroomGpuHarness {
                   VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
                   VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                   VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+      barrier_img(cmd, hl_sh_img, VK_IMAGE_ASPECT_DEPTH_BIT, 1u, VK_IMAGE_LAYOUT_UNDEFINED,
+                  VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, 0u,
+                  VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                  VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+      datt.imageView = hl_sh_v, datt.clearValue.depthStencil = {1.0f, 0u}, dri.layerCount = 1u;
+      vkCmdBeginRendering(cmd, &dri);
+      vkCmdEndRendering(cmd);
+      barrier_img(cmd, hl_sh_img, VK_IMAGE_ASPECT_DEPTH_BIT, 1u, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                  VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+                  VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                  VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                  VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
       static_inited = true;
     }
 
@@ -470,9 +496,12 @@ struct ShowroomGpuHarness {
     if (tex_stg) vmaDestroyBuffer(vk.alloc, tex_stg, tex_stg_al);
     if (cube_stg) vmaDestroyBuffer(vk.alloc, cube_stg, cube_stg_al);
     if (vb_b) vmaDestroyBuffer(vk.alloc, vb_b, vb_al);
+    if (fp_b) vmaDestroyBuffer(vk.alloc, fp_b, fp_al);
     if (inst_b) vmaDestroyBuffer(vk.alloc, inst_b, inst_al);
     if (hl_b) vmaDestroyBuffer(vk.alloc, hl_b, hl_al);
     if (ubo_b) vmaDestroyBuffer(vk.alloc, ubo_b, ubo_al);
+    if (hl_sh_v) vkDestroyImageView(vk.dev, hl_sh_v, nullptr);
+    if (hl_sh_img) vmaDestroyImage(vk.alloc, hl_sh_img, hl_sh_al);
     if (sh_v) vkDestroyImageView(vk.dev, sh_v, nullptr);
     if (sh_img) vmaDestroyImage(vk.alloc, sh_img, sh_al);
     if (tex_v) vkDestroyImageView(vk.dev, tex_v, nullptr);
