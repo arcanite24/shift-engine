@@ -7,8 +7,8 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
-#include <cstring>
 #include <condition_variable>
+#include <cstring>
 #include <deque>
 #include <filesystem>
 #include <functional>
@@ -77,22 +77,22 @@ constexpr float kDecalBiasConstant = 480.0f, kDecalBiasSlope = 2.5f;
 
 struct WorldTriangles {
   std::vector<std::array<float, 3>> positions;
-  std::vector<uint8_t> group;                   // per triangle: index into colours
-  std::vector<std::array<float, 3>> colours;    // linear rgb per group
+  std::vector<uint8_t> group;                 // per triangle: index into colours
+  std::vector<std::array<float, 3>> colours;  // linear rgb per group
   struct Material {
-    uint32_t texture = kNoWorldTexture;  // texture record of slot 0
-    uint8_t blend = 0;                   // world::Blend: opaque, coverage, alpha
-    uint8_t far = 0;                     // world::MeshMaterial::far: pushed back in depth
-    uint8_t decal = 0;                   // world::decal_effect: drawn with a depth bias
-    uint8_t layers = 0;                  // world::Layers: one, vertex blend, splat
+    uint32_t texture = kNoWorldTexture;                           // texture record of slot 0
+    uint8_t blend = 0;                                            // world::Blend: opaque, coverage, alpha
+    uint8_t far = 0;                                              // world::MeshMaterial::far: pushed back in depth
+    uint8_t decal = 0;                                            // world::decal_effect: drawn with a depth bias
+    uint8_t layers = 0;                                           // world::Layers: one, vertex blend, splat
     uint32_t layer_b = kNoWorldTexture, splat = kNoWorldTexture;  // Blend_B, Splat
-    uint32_t light_map = kNoWorldTexture;   // Light_Map (night emissive spill)
-    uint32_t normal_map = kNoWorldTexture;  // NormalMap (DXN/BC5)
-    uint32_t ao_map = kNoWorldTexture;      // AO / AOMap
-    uint32_t layer_c = kNoWorldTexture;     // Blend_C
-    uint32_t spec_map = kNoWorldTexture;    // SpecularMap
-    std::array<float, 4> tiling{1, 1, 1, 1};  // Blend_A's UV tiling in xy, Blend_B's (or decal noise's) in zw
-    std::array<float, 2> tiling_c{1, 1};      // Blend_C's UV tiling
+    uint32_t light_map = kNoWorldTexture;                         // Light_Map (night emissive spill)
+    uint32_t normal_map = kNoWorldTexture;                        // NormalMap (DXN/BC5)
+    uint32_t ao_map = kNoWorldTexture;                            // AO / AOMap
+    uint32_t layer_c = kNoWorldTexture;                           // Blend_C
+    uint32_t spec_map = kNoWorldTexture;                          // SpecularMap
+    std::array<float, 4> tiling{1, 1, 1, 1};          // Blend_A's UV tiling in xy, Blend_B's (or decal noise's) in zw
+    std::array<float, 2> tiling_c{1, 1};              // Blend_C's UV tiling
     std::array<float, 2> decal_noise_c4{3.5f, 8.0f};  // H_VBLND_DECAL pixel constant 4 xy
     float emissive_force = 0.0f;
     uint8_t is_emissive_map = 0, is_water = 0, anim_flag = 0, is_grass = 0;
@@ -103,7 +103,7 @@ struct WorldTriangles {
   std::vector<std::array<float, 3>> normals, tangents;
   std::vector<std::array<float, 2>> uv0, uv1, uv2;
   std::vector<std::array<uint8_t, 4>> vertex_colours;
-  std::vector<uint32_t> material;  // per triangle: index into materials
+  std::vector<uint32_t> material;              // per triangle: index into materials
   std::vector<std::array<float, 3>> instance;  // per triangle: its prop's origin (world::Mesh::instance)
   std::vector<Material> materials;
   double origin_x = 0.0, origin_z = 0.0;
@@ -138,7 +138,7 @@ struct WorldGeometry {
     uint32_t first_index = 0, index_count = 0;
     uint32_t hidden_index_count = 0;  // saved index_count while masked by smashables (restorable on Rewind)
     ShowroomPush push{};
-    uint32_t texture = kNoWorldTexture;  // textured: the texture record drawn
+    uint32_t texture = kNoWorldTexture;                             // textured: the texture record drawn
     uint32_t texture_b = kNoWorldTexture, splat = kNoWorldTexture;  // terrain layers / decal noise
     uint32_t light_map = kNoWorldTexture, normal_map = kNoWorldTexture;
     uint32_t ao_map = kNoWorldTexture, layer_c = kNoWorldTexture;
@@ -179,8 +179,8 @@ struct WorldGeometry {
 WorldGeometry build_world(const WorldTriangles& world);
 
 struct ShowroomOptions {
-  size_t colour = 0;            // index into the car's colours (by Sequence)
-  int64_t match_rgb = -1;       // when set (r x 65536 + g x 256 + b): the colour with that sRGB
+  size_t colour = 0;       // index into the car's colours (by Sequence)
+  int64_t match_rgb = -1;  // when set (r x 65536 + g x 256 + b): the colour with that sRGB
   // When set: the colour with that Combo_Colors Sequence (a garage row's
   // DefaultManufacturerColorIndex, SPEC-AUTOSHOW-PAINT); none: the lowest.
   int64_t match_sequence = -1;
@@ -216,18 +216,15 @@ class Showroom {
   // <bake>/shared.shiftbake, and builds the draw list. CPU only.
   // When bake_dir is empty or a .shiftbake file is missing, decodes directly
   // from the game disc in memory via the shared thread-safe disc cache.
-  bool load(const std::filesystem::path& bake_dir, const std::string& car,
-            const ShowroomOptions& options, std::string& error);
+  bool load(const std::filesystem::path& bake_dir, const std::string& car, const ShowroomOptions& options,
+            std::string& error);
   // Configures the shared in-memory disc loader used when .shiftbake files are
   // absent (zero-bake direct-from-disc mode). Thread-safe.
-  static void set_disc_root(const std::filesystem::path& game_root,
-                            const std::filesystem::path& state_root = {});
+  static void set_disc_root(const std::filesystem::path& game_root, const std::filesystem::path& state_root = {});
   // Discovers all cars available directly from the game disc / DLC packages
   // (Data_Car.Id -> MediaName and sorted distinct lower-case media names).
-  static bool discover_disc_cars(const std::filesystem::path& game_root,
-                                 const std::filesystem::path& state_root,
-                                 std::map<int64_t, std::string>& out_ids,
-                                 std::vector<std::string>& out_media,
+  static bool discover_disc_cars(const std::filesystem::path& game_root, const std::filesystem::path& state_root,
+                                 std::map<int64_t, std::string>& out_ids, std::vector<std::string>& out_media,
                                  std::string* error = nullptr);
   // Creates the pipelines and uploads geometry and textures; the renderer
   // must be initialised. Installs itself as the renderer's scene.
@@ -235,8 +232,8 @@ class Showroom {
   // Hot-swaps the player car's bake, geometry, textures, material sets and
   // bounds in-place while keeping Renderer, pipelines, WorldGpu, world
   // textures/draws, sky, VFX, carlights and dynamic reflections alive.
-  bool reload_car(const std::filesystem::path& bake_dir, const std::string& car,
-                  const ShowroomOptions& options, std::string& error);
+  bool reload_car(const std::filesystem::path& bake_dir, const std::string& car, const ShowroomOptions& options,
+                  std::string& error);
   // Title-agnostic in-memory bake loader and hot-swapper (FH2/FM3/FM4/Demo/FH1).
   bool load_from_bakes(cars::bake::Bake car, cars::bake::Bake wheel, cars::bake::Bake tyre,
                        cars::bake::Bake tyre_textures, cars::bake::Bake shared, const ShowroomOptions& options,
@@ -519,10 +516,10 @@ class Showroom {
   void set_cockpit_anim(const drive::CockpitAnimState& anim, bool cockpit_camera);
   // Real cockpit MFD telemetry, warning indicators, and driver gear-shift/handbrake animations.
   struct CockpitTelemetry {
-    int gear = 0;                    // -1=R, 0=N, 1..8
-    float speed_mps = 0.0f;          // live vehicle forward speed (m/s)
+    int gear = 0;            // -1=R, 0=N, 1..8
+    float speed_mps = 0.0f;  // live vehicle forward speed (m/s)
     float dial_max_speed_mps = 80.0f;
-    bool metric_units = true;        // true=km/h, false=mph
+    bool metric_units = true;  // true=km/h, false=mph
     bool abs_active = false;
     bool tcs_active = false;
     bool handbrake_active = false;
@@ -600,8 +597,7 @@ class Showroom {
 
       // Detect side-exit exhaust pipes (sill exits well ahead of the rear bumper near +/-X outer body edge).
       const float max_abs_x = std::max(std::fabs(part_min_x), std::fabs(part_max_x));
-      const bool is_side_exit =
-          (min_z > body_rear_z + 0.55f) && (max_abs_x > std::max(0.68f, body_half_w * 0.78f));
+      const bool is_side_exit = (min_z > body_rear_z + 0.55f) && (max_abs_x > std::max(0.68f, body_half_w * 0.78f));
       if (is_side_exit) {
         auto emit_side = [&](bool right_side) {
           const float ext_x = right_side ? part_max_x : part_min_x;
@@ -616,8 +612,8 @@ class Showroom {
           }
           if (cnt > 0) {
             const float sign_x = right_side ? 1.0f : -1.0f;
-            raw.push_back({{ext_x + sign_x * 0.04f, float(sy / double(cnt)), float(sz / double(cnt))},
-                           {sign_x, 0.0f, 0.0f}});
+            raw.push_back(
+                {{ext_x + sign_x * 0.04f, float(sy / double(cnt)), float(sz / double(cnt))}, {sign_x, 0.0f, 0.0f}});
           }
         };
         emit_side(false);
@@ -677,13 +673,13 @@ class Showroom {
               sy += double(p[1]);
               sz = std::min(sz, p[2]);
             }
-            raw.push_back({{float(sx / double(bpts.size())), float(sy / double(bpts.size())), sz - 0.04f},
-                           {0.0f, 0.0f, -1.0f}});
+            raw.push_back(
+                {{float(sx / double(bpts.size())), float(sy / double(bpts.size())), sz - 0.04f}, {0.0f, 0.0f, -1.0f}});
           }
         }
       } else {
-        raw.push_back({{float(sum_x / double(rim_n)), float(sum_y / double(rim_n)), min_z - 0.04f},
-                       {0.0f, 0.0f, -1.0f}});
+        raw.push_back(
+            {{float(sum_x / double(rim_n)), float(sum_y / double(rim_n)), min_z - 0.04f}, {0.0f, 0.0f, -1.0f}});
       }
     }
 
@@ -718,8 +714,8 @@ class Showroom {
         }
       }
       if (!merged) {
-        clusters.push_back(
-            {double(p[0]), double(p[1]), double(p[2]), double(tip.dir[0]), double(tip.dir[1]), double(tip.dir[2]), p[2], 1});
+        clusters.push_back({double(p[0]), double(p[1]), double(p[2]), double(tip.dir[0]), double(tip.dir[1]),
+                            double(tip.dir[2]), p[2], 1});
       }
     }
 
@@ -728,15 +724,16 @@ class Showroom {
     for (const auto& c : clusters) {
       float vx = float(c.dx), vy = float(c.dy), vz = float(c.dz);
       const float vl = std::sqrt(vx * vx + vy * vy + vz * vz);
-      if (vl > 1e-4f) vx /= vl, vy /= vl, vz /= vl;
-      else vx = 0.0f, vy = 0.0f, vz = -1.0f;
+      if (vl > 1e-4f)
+        vx /= vl, vy /= vl, vz /= vl;
+      else
+        vx = 0.0f, vy = 0.0f, vz = -1.0f;
       const bool side_dir = std::fabs(vx) > 0.5f;
-      out.push_back({{float(c.sx / double(c.n)), float(c.sy / double(c.n)),
-                      side_dir ? float(c.sz / double(c.n)) : c.min_z},
-                     {vx, vy, vz}});
+      out.push_back(
+          {{float(c.sx / double(c.n)), float(c.sy / double(c.n)), side_dir ? float(c.sz / double(c.n)) : c.min_z},
+           {vx, vy, vz}});
     }
-    std::sort(out.begin(), out.end(),
-              [](const ExhaustTip& a, const ExhaustTip& b) { return a.pos[0] < b.pos[0]; });
+    std::sort(out.begin(), out.end(), [](const ExhaustTip& a, const ExhaustTip& b) { return a.pos[0] < b.pos[0]; });
     if (out.size() > 4) out.resize(4);
     return out;
   }
@@ -745,8 +742,8 @@ class Showroom {
   // Batched/instanced soft particle atlas & skidmark pipelines (SPEC-VFX-AND-PARTICLES).
   bool init_vfx(const world::ParticleLibrary* lib, std::string& error);
   void set_particles(const std::vector<world::ParticleSprite>& alpha,
-                     const std::vector<world::ParticleSprite>& additive,
-                     const std::vector<std::string>& used_textures, float near_plane, bool cockpit_camera);
+                     const std::vector<world::ParticleSprite>& additive, const std::vector<std::string>& used_textures,
+                     float near_plane, bool cockpit_camera);
   void set_skidmarks(std::span<const world::SkidVertex> asphalt_tris, std::span<const world::SkidVertex> rut_tris);
   // Dynamic lit 3D smashable debris mesh (game frame, rendered via world_opaque_).
   void set_debris_mesh(const std::vector<world::DebrisVertex>& tris);
@@ -892,13 +889,13 @@ class Showroom {
     std::array<uint32_t, 5> textures{};  // slot 0, slot 1, livery, normal_map, damage_map (UINT32_MAX = fallback)
     uint32_t descriptor = 0;
     bool glass = false;
-    bool is_cover = false;    // two-pass multiply+additive detail_glass_* lamp cover
-    bool is_blur_rim = false; // retail blur_rim / blur_lip / chrome_blur_* spinning disc
-    bool is_static_spoke = false;  // static 3D rim spokes cross-faded out when blur_rim is present
-    bool is_rotor = false;    // front/rear brake rotor or drum (never cross-faded out as a rim spoke)
+    bool is_cover = false;            // two-pass multiply+additive detail_glass_* lamp cover
+    bool is_blur_rim = false;         // retail blur_rim / blur_lip / chrome_blur_* spinning disc
+    bool is_static_spoke = false;     // static 3D rim spokes cross-faded out when blur_rim is present
+    bool is_rotor = false;            // front/rear brake rotor or drum (never cross-faded out as a rim spoke)
     bool is_headlight_paint = false;  // headlight_paint bezel (excluded from Matte paint override)
-    bool detached = false;    // hidden when detached by heavy zone impact
-    bool uses_atlas = false;  // originally sampled "@atlas" (for live factory livery swatch swap)
+    bool detached = false;            // hidden when detached by heavy zone impact
+    bool uses_atlas = false;          // originally sampled "@atlas" (for live factory livery swatch swap)
     bool atlas_lod0 = true;
     bool brake_lamp = false;  // legacy brake lamp flag
     drive::LampChannel lamp_channel = drive::LampChannel::kNone;
@@ -906,16 +903,17 @@ class Showroom {
     bool has_stock_livery = false;
     uint32_t stock_flags = 0;
     float stock_tint[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-    std::string part_name;     // lower-case part name (for per-region painting: hood, wing, mirror)
+    std::string part_name;          // lower-case part name (for per-region painting: hood, wing, mirror)
     std::array<float, 3> centre{};  // car space, for sorting glass
     std::array<float, 3> part_min{};
     std::array<float, 3> part_max{};
     std::array<uint32_t, 4> blur_descriptors{UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX};
-    int wheel = -1;      // the corner a wheel, rotor or calliper draw follows
-    bool spins = false;  // rims, tyres and rotors roll; callipers do not
+    int wheel = -1;            // the corner a wheel, rotor or calliper draw follows
+    bool spins = false;        // rims, tyres and rotors roll; callipers do not
     int8_t cockpit_role = -1;  // -1 none, 0 steering_wheel, 1 speed, 2 tach, 3 fuel, 4 boost, 5 power
-    int8_t anim_part = 0;      // 0 none, 1 active_spoiler, 2 popup_lamp, 3 front_bumper, 4 rear_bumper, 5 mirror_l, 6 mirror_r, 7 engine_vent, 8 wing_link, 9 popup_up, 10 popup_dn, 11 hood, 12 fixed_wing
-    uint8_t lod_group = 0;     // 0 shared (wheels/tyres/brakes), 1 LOD0 body, 2 LOD1 drive exterior, 3 LOD0 cockpit
+    int8_t anim_part =
+        0;  // 0 none, 1 active_spoiler, 2 popup_lamp, 3 front_bumper, 4 rear_bumper, 5 mirror_l, 6 mirror_r, 7 engine_vent, 8 wing_link, 9 popup_up, 10 popup_dn, 11 hood, 12 fixed_wing
+    uint8_t lod_group = 0;  // 0 shared (wheels/tyres/brakes), 1 LOD0 body, 2 LOD1 drive exterior, 3 LOD0 cockpit
     float rest_model[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     float local[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};  // about the hub, body frame
   };
@@ -923,9 +921,8 @@ class Showroom {
 
   // The shown row's stock parts and livery flag (null: none baked).
   const cars::bake::StockRow* stock_ = nullptr;
-  void add_model(const cars::bake::Model& model, const std::vector<std::string>& parts,
-                 const float transform[16], const cars::bake::Bake& pack, int axle,
-                 int min_lod_override = -1, uint8_t lod_group = 0);
+  void add_model(const cars::bake::Model& model, const std::vector<std::string>& parts, const float transform[16],
+                 const cars::bake::Bake& pack, int axle, int min_lod_override = -1, uint8_t lod_group = 0);
   uint32_t texture_index(const std::string& slot, const cars::bake::Bake& pack, bool lod0, bool optional = false);
   bool upload_texture(const cars::bake::Texture* texture, bool srgb, GpuTexture& out, std::string& error);
   struct TextureUploadItem {
@@ -1082,11 +1079,10 @@ class Showroom {
   VkPipeline opaque_ = VK_NULL_HANDLE, opaque_after_z_ = VK_NULL_HANDLE, opaque_drive_ = VK_NULL_HANDLE,
              opaque_drive_day_ = VK_NULL_HANDLE, opaque_drive_clean_ = VK_NULL_HANDLE,
              opaque_drive_night_clean_ = VK_NULL_HANDLE, opaque_drive_after_z_ = VK_NULL_HANDLE,
-             opaque_inst_ = VK_NULL_HANDLE, opaque_inst_day_ = VK_NULL_HANDLE,
-             opaque_inst_after_z_ = VK_NULL_HANDLE, opaque_cutout_ = VK_NULL_HANDLE,
-             opaque_cutout_after_z_ = VK_NULL_HANDLE, opaque_fade_ = VK_NULL_HANDLE,
+             opaque_inst_ = VK_NULL_HANDLE, opaque_inst_day_ = VK_NULL_HANDLE, opaque_inst_after_z_ = VK_NULL_HANDLE,
+             opaque_cutout_ = VK_NULL_HANDLE, opaque_cutout_after_z_ = VK_NULL_HANDLE, opaque_fade_ = VK_NULL_HANDLE,
              car_z_prepass_ = VK_NULL_HANDLE, glass_ = VK_NULL_HANDLE, glass_mul_ = VK_NULL_HANDLE,
-             glass_add_ = VK_NULL_HANDLE, mask_ = VK_NULL_HANDLE;
+             glass_add_ = VK_NULL_HANDLE, mask_ = VK_NULL_HANDLE, opaque_cockpit_[2]{};
   VkPipelineLayout contact_shadow_pipe_layout_ = VK_NULL_HANDLE;
   VkPipeline contact_shadow_pipe_ = VK_NULL_HANDLE;
   void record_contact_shadows(VkCommandBuffer cmd);
@@ -1143,7 +1139,7 @@ class Showroom {
   struct FadingWorld {
     Renderer::Buffer vertices, indices;
     std::vector<WorldGeometry::Draw> draws;
-    bool arena = false;          // its draws are resident (their references are held until it goes)
+    bool arena = false;  // its draws are resident (their references are held until it goes)
     double origin[2] = {0, 0};
     float near_prop_reach = 0.0f;
   };
@@ -1238,8 +1234,8 @@ class Showroom {
   bool build_gpu_table(std::string& error);
   void record_world_cull(VkCommandBuffer cmd);
   bool place_world_arena(StagedWorld& st, std::vector<WorldGpu::Copy>& vertex_copies,
-                         std::vector<WorldGpu::Copy>& index_copies, std::string& error,
-                         bool* deferred_busy = nullptr, bool allow_blocking_reset = true);
+                         std::vector<WorldGpu::Copy>& index_copies, std::string& error, bool* deferred_busy = nullptr,
+                         bool allow_blocking_reset = true);
   bool arena_lookup_draw(uint64_t key, uint32_t& out_index_base) const;
   bool arena_contains_draw(uint64_t key) const;
   void arena_mark_draw_valid(uint64_t key);
@@ -1281,14 +1277,13 @@ class Showroom {
   bool world_textured_ = false;
   bool draw_car_ = true;
   bool draw_driver_ = true;
-  VkPipeline world_opaque_ = VK_NULL_HANDLE, world_opaque_day_ = VK_NULL_HANDLE,
-             world_opaque_after_z_ = VK_NULL_HANDLE, world_opaque_dither_ = VK_NULL_HANDLE,
-             world_opaque_dither_day_ = VK_NULL_HANDLE, world_z_prepass_ = VK_NULL_HANDLE,
-             world_coverage_ = VK_NULL_HANDLE, world_coverage_day_ = VK_NULL_HANDLE,
-             world_billboard_ = VK_NULL_HANDLE, world_alpha_ = VK_NULL_HANDLE,
-             world_alpha_day_ = VK_NULL_HANDLE, world_water_ = VK_NULL_HANDLE;
+  VkPipeline world_opaque_ = VK_NULL_HANDLE, world_opaque_day_ = VK_NULL_HANDLE, world_opaque_after_z_ = VK_NULL_HANDLE,
+             world_opaque_dither_ = VK_NULL_HANDLE, world_opaque_dither_day_ = VK_NULL_HANDLE,
+             world_z_prepass_ = VK_NULL_HANDLE, world_coverage_ = VK_NULL_HANDLE, world_coverage_day_ = VK_NULL_HANDLE,
+             world_billboard_ = VK_NULL_HANDLE, world_alpha_ = VK_NULL_HANDLE, world_alpha_day_ = VK_NULL_HANDLE,
+             world_water_ = VK_NULL_HANDLE;
   float current_world_swap_ = 2.0f;
-  std::map<uint32_t, GpuTexture> world_textures_;     // by texture record
+  std::map<uint32_t, GpuTexture> world_textures_;  // by texture record
   // Held for writes to world_textures_ and for the worker's reads.
   mutable std::mutex world_textures_mutex_;
   std::thread reaper_;
@@ -1307,7 +1302,7 @@ class Showroom {
   bool scene_frozen_ = false;
   mutable std::mutex retired_mutex_;
   std::vector<std::pair<uint64_t, std::function<void()>>> retired_;
-  std::map<uint32_t, VkDescriptorSet> world_sets_;   // by texture record
+  std::map<uint32_t, VkDescriptorSet> world_sets_;  // by texture record
   // Sets for multi-texture world draws: bindings 0..7.
   std::map<std::array<uint32_t, 8>, VkDescriptorSet> world_layer_sets_;
   uint64_t world_sets_gen_ = 1;    // bumped only on eviction/invalidation
@@ -1480,10 +1475,10 @@ class Showroom {
   bool init_dynamic_reflections(std::string& error);
   bool ensure_mirror_targets();
   void record_env_and_mirror(VkCommandBuffer cmd);
-  void record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view, VkImageView depth_view,
-                             uint32_t w, uint32_t h, const ShowroomFrame& view_frame, bool include_cars,
-                             uint32_t vx = 0, uint32_t vy = 0, uint32_t vw = 0, uint32_t vh = 0,
-                             bool clear_target = true, uint32_t* draw_counter = nullptr);
+  void record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view, VkImageView depth_view, uint32_t w,
+                             uint32_t h, const ShowroomFrame& view_frame, bool include_cars, uint32_t vx = 0,
+                             uint32_t vy = 0, uint32_t vw = 0, uint32_t vh = 0, bool clear_target = true,
+                             uint32_t* draw_counter = nullptr);
   void fill_sky_uniforms(const ShowroomFrame& view_frame, SkyUniforms& u) const;
   // Batched soft particles + terrain-conforming skidmarks (SPEC-VFX-AND-PARTICLES).
   struct ParticleGpu {
@@ -1520,11 +1515,11 @@ class Showroom {
   // Per-frame-in-flight dynamic vertex/instance buffer: setters rewrite `cpu`
   // and `dyn_sync` copies `[slot_bytes .. want)` into this frame's region.
   struct DynBuffer {
-    Renderer::Buffer buf;         // kFramesInFlight regions of `cap` bytes
-    void* gpu = nullptr;          // its mapping
-    std::vector<uint8_t> cpu;     // `cap` bytes
+    Renderer::Buffer buf;      // kFramesInFlight regions of `cap` bytes
+    void* gpu = nullptr;       // its mapping
+    std::vector<uint8_t> cpu;  // `cap` bytes
     VkDeviceSize cap = 0;
-    uint64_t ver = 1;             // bumped when `cpu` changes
+    uint64_t ver = 1;  // bumped when `cpu` changes
     uint64_t slot_ver[Renderer::kFramesInFlight] = {};
     VkDeviceSize slot_bytes[Renderer::kFramesInFlight] = {};
     bool ready() const { return gpu != nullptr && !cpu.empty(); }
@@ -1614,7 +1609,8 @@ class Showroom {
   GpuTexture showcase_tex_;
   VkDescriptorSet showcase_tex_set_ = VK_NULL_HANDLE;
   int showcase_tex_kind_ = -1;
-  static constexpr uint32_t kMaxDriverVerts = 32768;   // animated 3D seated driver + steering hands (Driver.zip .skinbin or procedural)
+  static constexpr uint32_t kMaxDriverVerts =
+      32768;  // animated 3D seated driver + steering hands (Driver.zip .skinbin or procedural)
   DynBuffer driver_buf_;
   uint32_t driver_count_ = 0;
   uint32_t driver_hands_count_ = 0;  // leading vertices for forearms + gloved hands (visible in cockpit view)
@@ -1679,7 +1675,7 @@ class Showroom {
     float ang_max = 0.0f;
     float radius = 0.165f;  // actual steering wheel grip radius (m)
   };
-  CockpitRig cockpit_rigs_[6]{};  // 0 steering_wheel, 1 speed, 2 tach, 3 fuel, 4 boost, 5 power
+  CockpitRig cockpit_rigs_[6]{};    // 0 steering_wheel, 1 speed, 2 tach, 3 fuel, 4 boost, 5 power
   bool has_drivable_mesh_ = false;  // true if car shipped with LOD0 or Cockpit (false for traffic-only silhouettes)
   bool stripped_baked_driver_ = false;
   std::array<float, 3> baked_driver_min_{0.0f, 0.0f, 0.0f};

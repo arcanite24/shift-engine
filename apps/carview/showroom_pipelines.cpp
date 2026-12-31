@@ -66,15 +66,14 @@ bool Showroom::create_texture_image(const bake::Texture& texture, bool srgb, uin
   VmaAllocationCreateInfo alloc{};
   alloc.usage = VMA_MEMORY_USAGE_AUTO;
   VmaAllocationInfo alloc_info{};
-  VK_TRY(vmaCreateImage(r_.allocator_, &info, &alloc, &out.image, &out.allocation, &alloc_info),
-         "vmaCreateImage");
+  VK_TRY(vmaCreateImage(r_.allocator_, &info, &alloc, &out.image, &out.allocation, &alloc_info), "vmaCreateImage");
   out.bytes = alloc_info.size;
   VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
   view.image = out.image;
   view.viewType = VK_IMAGE_VIEW_TYPE_2D;
   view.format = format;
-  view.components = {vk_swizzle(texture.swizzle[0]), vk_swizzle(texture.swizzle[1]),
-                     vk_swizzle(texture.swizzle[2]), vk_swizzle(texture.swizzle[3])};
+  view.components = {vk_swizzle(texture.swizzle[0]), vk_swizzle(texture.swizzle[1]), vk_swizzle(texture.swizzle[2]),
+                     vk_swizzle(texture.swizzle[3])};
   view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, kept, 0, 1};
   if (vkCreateImageView(r_.device_, &view, nullptr, &out.view) != VK_SUCCESS) {
     r_.destroy_image(out);
@@ -84,8 +83,7 @@ bool Showroom::create_texture_image(const bake::Texture& texture, bool srgb, uin
   return true;
 }
 
-bool Showroom::upload_texture(const bake::Texture* texture, bool srgb, GpuTexture& out,
-                              std::string& error) {
+bool Showroom::upload_texture(const bake::Texture* texture, bool srgb, GpuTexture& out, std::string& error) {
   // Built-ins: 1x1 white or black.
   bake::Texture builtin;
   if (!texture) {
@@ -97,8 +95,10 @@ bool Showroom::upload_texture(const bake::Texture* texture, bool srgb, GpuTextur
   bake::Texture replaced;
   if (texture != &builtin && cars::texture_mods::any()) {
     std::string why;
-    if (cars::texture_mods::substitute(*texture, replaced, &why)) texture = &replaced;
-    else if (!why.empty()) notes_.push_back("replacement texture " + why);
+    if (cars::texture_mods::substitute(*texture, replaced, &why))
+      texture = &replaced;
+    else if (!why.empty())
+      notes_.push_back("replacement texture " + why);
   }
   VkDeviceSize total = 0;
   const uint32_t levels = texture_chain(*texture, total);
@@ -106,15 +106,14 @@ bool Showroom::upload_texture(const bake::Texture* texture, bool srgb, GpuTextur
     error = "texture " + texture->name + ": level 0 has the wrong size";
     return false;
   }
-  const uint32_t skip = modern::texture_levels_to_skip(texture->levels[0].width, texture->levels[0].height, levels,
-                                                       texture_cap());
+  const uint32_t skip =
+      modern::texture_levels_to_skip(texture->levels[0].width, texture->levels[0].height, levels, texture_cap());
   VkDeviceSize kept_bytes = 0;
   for (uint32_t i = skip; i < levels; ++i) kept_bytes += texture->levels[i].data.size();
   if (!create_texture_image(*texture, srgb, levels, out, error, skip)) return false;
   Renderer::Buffer staging;
   if (!r_.create_buffer(kept_bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                        staging)) {
+                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, staging)) {
     r_.destroy_image(out);
     error = "texture staging buffer";
     return false;
@@ -176,14 +175,15 @@ bool Showroom::upload_textures_batch(const std::vector<TextureUploadItem>& items
     bool srgb = item.srgb;
     if (src != &builtin_white && cars::texture_mods::any()) {
       std::string why;
-      if (cars::texture_mods::substitute(*src, p.owned_copy, &why)) src = &p.owned_copy;
-      else if (!why.empty()) notes_.push_back("replacement texture " + why);
+      if (cars::texture_mods::substitute(*src, p.owned_copy, &why))
+        src = &p.owned_copy;
+      else if (!why.empty())
+        notes_.push_back("replacement texture " + why);
     }
     VkDeviceSize total = 0;
     uint32_t levels = texture_chain(*src, total);
-    uint32_t skip = levels ? modern::texture_levels_to_skip(src->levels[0].width, src->levels[0].height, levels,
-                                                            texture_cap())
-                           : 0;
+    uint32_t skip =
+        levels ? modern::texture_levels_to_skip(src->levels[0].width, src->levels[0].height, levels, texture_cap()) : 0;
     std::string local_err;
     if (!levels || !create_texture_image(*src, srgb, levels, *p.dst, local_err, skip)) {
       if (!item.fallback_white) {
@@ -335,12 +335,36 @@ bool Showroom::upload_environment(std::string& error) {
           const float u = (float(x) + 0.5f) / kSize * 2 - 1, v = (float(y) + 0.5f) / kSize * 2 - 1;
           float d[3];
           switch (face) {
-            case 0: d[0] = 1; d[1] = -v; d[2] = -u; break;
-            case 1: d[0] = -1; d[1] = -v; d[2] = u; break;
-            case 2: d[0] = u; d[1] = 1; d[2] = v; break;
-            case 3: d[0] = u; d[1] = -1; d[2] = -v; break;
-            case 4: d[0] = u; d[1] = -v; d[2] = 1; break;
-            default: d[0] = -u; d[1] = -v; d[2] = -1; break;
+            case 0:
+              d[0] = 1;
+              d[1] = -v;
+              d[2] = -u;
+              break;
+            case 1:
+              d[0] = -1;
+              d[1] = -v;
+              d[2] = u;
+              break;
+            case 2:
+              d[0] = u;
+              d[1] = 1;
+              d[2] = v;
+              break;
+            case 3:
+              d[0] = u;
+              d[1] = -1;
+              d[2] = -v;
+              break;
+            case 4:
+              d[0] = u;
+              d[1] = -v;
+              d[2] = 1;
+              break;
+            default:
+              d[0] = -u;
+              d[1] = -v;
+              d[2] = -1;
+              break;
           }
           texels[size_t(y) * kSize + x] = studio(d[0], d[1], d[2]);
         }
@@ -357,8 +381,7 @@ bool Showroom::upload_environment(std::string& error) {
           for (int c = 0; c < 3; ++c)
             texels[size_t(y) * s + x][size_t(c)] =
                 0.25f * (prev[(2 * y) * p + 2 * x][size_t(c)] + prev[(2 * y) * p + 2 * x + 1][size_t(c)] +
-                         prev[(2 * y + 1) * p + 2 * x][size_t(c)] +
-                         prev[(2 * y + 1) * p + 2 * x + 1][size_t(c)]);
+                         prev[(2 * y + 1) * p + 2 * x][size_t(c)] + prev[(2 * y + 1) * p + 2 * x + 1][size_t(c)]);
       faces[level].push_back(std::move(texels));
     }
   }
@@ -408,8 +431,7 @@ bool Showroom::upload_environment(std::string& error) {
   Renderer::Buffer staging;
   const VkDeviceSize bytes = halfs.size() * 2;
   if (!r_.create_buffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                        staging)) {
+                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, staging)) {
     error = "environment staging buffer";
     return false;
   }
@@ -492,8 +514,7 @@ bool Showroom::create_pipelines(std::string& error) {
            "world material set layout");
   }
   const VkDescriptorSetLayout layouts[2] = {frame_layout_, material_layout_};
-  VkPushConstantRange push{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                           sizeof(ShowroomPush)};
+  VkPushConstantRange push{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(ShowroomPush)};
   VkPipelineLayoutCreateInfo layout{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
   layout.setLayoutCount = 2;
   layout.pSetLayouts = layouts;
@@ -667,7 +688,7 @@ bool Showroom::create_pipelines(std::string& error) {
       make_spec_data(true, 2, 0, true),
       make_spec_data(true, 3, 0, true),
   };
-  const SpecData car_spec_data_modes[11] = {
+  const SpecData car_spec_data_modes[13] = {
       make_spec_data(false, 3, 0, false, false, false),  // 0: player/full opaque & fade (incl. glass)
       make_spec_data(false, 3, 1, true, false, false),   // 1: instanced AI/traffic opaque (night/all)
       make_spec_data(false, 3, 2, false, false, false),  // 2: glass_mul (lamp lens transmittance only)
@@ -679,6 +700,8 @@ bool Showroom::create_pipelines(std::string& error) {
       make_spec_data(false, 3, 5, true, true, true),     // 8: player drive exterior opaque (day-only + clean)
       make_spec_data(false, 3, 5, true, false, true),    // 9: player drive exterior opaque (night/braking + clean)
       make_spec_data(false, 3, 6, false, false, false),  // 10: opaque cutout (grilles/badges/gauges, no glass)
+      make_spec_data(false, 3, 7, true, false, true),    // 11: cockpit kInterior two-sided (night/all, lean)
+      make_spec_data(false, 3, 7, true, true, true),     // 12: cockpit kInterior two-sided (day-only, lean)
   };
   const SpecData world_vert_data[3] = {
       make_spec_data(false, 0),  // 0: main world.vert
@@ -700,23 +723,18 @@ bool Showroom::create_pipelines(std::string& error) {
                                                   sizeof(SpecData), &car_vert_data[1]};
   const VkSpecializationInfo car_vert_inst_spec{uint32_t(std::size(car_vert_spec_entries)), car_vert_spec_entries,
                                                 sizeof(SpecData), &car_vert_data[2]};
-  VkSpecializationInfo spec_modes[10];
-  VkSpecializationInfo env_world_spec_modes[4];
-  VkSpecializationInfo car_spec_modes[11];
-  for (int m = 0; m < 10; ++m) {
+  VkSpecializationInfo spec_modes[10], env_world_spec_modes[4], car_spec_modes[13];
+  for (int m = 0; m < 10; ++m)
     spec_modes[m] = {uint32_t(std::size(world_spec_entries)), world_spec_entries, sizeof(SpecData),
                      &spec_data_modes[m]};
-  }
-  for (int m = 0; m < 4; ++m) {
+  for (int m = 0; m < 4; ++m)
     env_world_spec_modes[m] = {uint32_t(std::size(world_spec_entries)), world_spec_entries, sizeof(SpecData),
                                &env_spec_data_modes[m]};
-  }
   const VkSpecializationInfo env_car_spec{uint32_t(std::size(car_spec_entries)), car_spec_entries, sizeof(SpecData),
                                           &env_spec_data_modes[3]};
-  for (int c = 0; c < 11; ++c) {
+  for (int c = 0; c < 13; ++c)
     car_spec_modes[c] = {uint32_t(std::size(car_spec_entries)), car_spec_entries, sizeof(SpecData),
                          &car_spec_data_modes[c]};
-  }
   // World pipelines take a per-draw depth bias (decals/road markings > 0, rest 0).
   VkPipelineRasterizationStateCreateInfo raster_bias = raster;
   raster_bias.depthBiasEnable = VK_TRUE;
@@ -741,27 +759,24 @@ bool Showroom::create_pipelines(std::string& error) {
                          bool depth_attachment, bool depth_write, int blend_mode, VkPipeline& out,
                          VkShaderModule vertex = VK_NULL_HANDLE,
                          const VkPipelineVertexInputStateCreateInfo* input = nullptr, bool coverage = false,
-                         VkPipelineLayout pipe_layout = VK_NULL_HANDLE,
-                         VkCullModeFlags cull_mode = VK_CULL_MODE_NONE, bool depth_equal = false,
-                         bool color_out = true, bool is_env_probe = false, int world_pass_mode = 3,
-                         int car_pass_mode = 0) {
+                         VkPipelineLayout pipe_layout = VK_NULL_HANDLE, VkCullModeFlags cull_mode = VK_CULL_MODE_NONE,
+                         bool depth_equal = false, bool color_out = true, bool is_env_probe = false,
+                         int world_pass_mode = 3, int car_pass_mode = 0) {
     VkPipeline* dst = &out;
     tasks.emplace_back([&, fragment, color_format, samples, depth_attachment, depth_write, blend_mode, dst, vertex,
-                        input, coverage, pipe_layout, cull_mode, depth_equal,
-                        color_out, is_env_probe, world_pass_mode, car_pass_mode](VkPipelineCache cache) -> VkResult {
+                        input, coverage, pipe_layout, cull_mode, depth_equal, color_out, is_env_probe, world_pass_mode,
+                        car_pass_mode](VkPipelineCache cache) -> VkResult {
       const int wm = is_env_probe ? std::clamp(world_pass_mode, 0, 3) : std::clamp(world_pass_mode, 0, 9);
-      const int cm = std::clamp(car_pass_mode, 0, 10);
-      const VkSpecializationInfo* frag_spec =
-          vertex ? (is_env_probe ? &env_world_spec_modes[wm] : &spec_modes[wm])
-                 : (is_env_probe ? &env_car_spec : &car_spec_modes[cm]);
+      const int cm = std::clamp(car_pass_mode, 0, 12);
+      const VkSpecializationInfo* frag_spec = vertex ? (is_env_probe ? &env_world_spec_modes[wm] : &spec_modes[wm])
+                                                     : (is_env_probe ? &env_car_spec : &car_spec_modes[cm]);
       const VkSpecializationInfo* v_spec =
-          vertex ? &vert_spec
-                 : ((mobile_fast == VK_TRUE && (cm == 1 || cm == 6)) ? &car_vert_inst_spec : nullptr);
+          vertex ? &vert_spec : ((mobile_fast == VK_TRUE && (cm == 1 || cm == 6)) ? &car_vert_inst_spec : nullptr);
       const VkPipelineShaderStageCreateInfo stages[2] = {
           {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT,
            vertex ? vertex : vert, "main", v_spec},
-          {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT,
-           fragment, "main", fragment == mask ? nullptr : frag_spec}};
+          {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fragment,
+           "main", fragment == mask ? nullptr : frag_spec}};
       VkPipelineRasterizationStateCreateInfo rstate = vertex ? raster_bias : raster;
       rstate.cullMode = cull_mode;
       if (vertex) rstate.frontFace = VK_FRONT_FACE_CLOCKWISE;  // world_transform_ flips det = -1
@@ -771,9 +786,9 @@ bool Showroom::create_pipelines(std::string& error) {
       VkPipelineDepthStencilStateCreateInfo depth{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
       depth.depthTestEnable = depth_attachment;
       depth.depthWriteEnable = depth_write;
-      depth.depthCompareOp =
-          depth_equal ? VK_COMPARE_OP_EQUAL
-                      : (r_.reverse_z() ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_LESS_OR_EQUAL);
+      depth.depthCompareOp = depth_equal
+                                 ? VK_COMPARE_OP_EQUAL
+                                 : (r_.reverse_z() ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_LESS_OR_EQUAL);
       VkPipelineColorBlendAttachmentState attachment{};
       attachment.colorWriteMask = (coverage && r_.post())
                                       ? (VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT)
@@ -786,8 +801,7 @@ bool Showroom::create_pipelines(std::string& error) {
         attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         attachment.colorBlendOp = VK_BLEND_OP_ADD;
         attachment.srcAlphaBlendFactor = (blend_mode == 4) ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ZERO;
-        attachment.dstAlphaBlendFactor =
-            (blend_mode == 4) ? VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA : VK_BLEND_FACTOR_ONE;
+        attachment.dstAlphaBlendFactor = (blend_mode == 4) ? VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA : VK_BLEND_FACTOR_ONE;
         attachment.alphaBlendOp = VK_BLEND_OP_ADD;
       } else if (blend_mode == 2) {
         // Multiply blend (dst = src * dst): FH1 detail_glass_* Pass 1 & under-car contact shadow.
@@ -839,8 +853,8 @@ bool Showroom::create_pipelines(std::string& error) {
       const bool use_vrs = r_.vrs_supported() && color_out &&
                            ((blend_mode == 0) || (blend_mode == 1) || (blend_mode == 2) || (blend_mode == 3) ||
                             (dst == &world_alpha_) || (dst == &world_water_)) &&
-                           samples == r_.samples_ &&
-                           (dst != &env_world_opaque_) && (dst != &env_world_coverage_) && (dst != &env_car_opaque_);
+                           samples == r_.samples_ && (dst != &env_world_opaque_) && (dst != &env_world_coverage_) &&
+                           (dst != &env_car_opaque_);
       info.pDynamicState = (blend_mode == 5) ? &dynamic_blend_const
                                              : (vertex ? (use_vrs ? &dynamic_bias_vrs : &dynamic_bias)
                                                        : (use_vrs ? &dynamic_vrs : &dynamic));
@@ -865,6 +879,10 @@ bool Showroom::create_pipelines(std::string& error) {
               false, VK_NULL_HANDLE, cull_back, false, true, false, 3, 8);
   queue_build(frag_opaque, r_.scene_format(), r_.samples_, true, true, 0, opaque_drive_night_clean_, VK_NULL_HANDLE,
               nullptr, false, VK_NULL_HANDLE, cull_back, false, true, false, 3, 9);
+  queue_build(frag_opaque, r_.scene_format(), r_.samples_, true, true, 0, opaque_cockpit_[0], VK_NULL_HANDLE, nullptr,
+              false, VK_NULL_HANDLE, VK_CULL_MODE_NONE, false, true, false, 3, 11);
+  queue_build(frag_opaque, r_.scene_format(), r_.samples_, true, true, 0, opaque_cockpit_[1], VK_NULL_HANDLE, nullptr,
+              false, VK_NULL_HANDLE, VK_CULL_MODE_NONE, false, true, false, 3, 12);
   if (r_.z_prepass())
     queue_build(frag_opaque, r_.scene_format(), r_.samples_, true, false, 0, opaque_drive_after_z_, VK_NULL_HANDLE,
                 nullptr, false, VK_NULL_HANDLE, cull_back, true, true, false, 3, 5);
@@ -929,8 +947,8 @@ bool Showroom::create_pipelines(std::string& error) {
         ds.depthWriteEnable = VK_FALSE;
         ds.depthCompareOp = r_.reverse_z() ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_LESS_OR_EQUAL;
         VkPipelineColorBlendAttachmentState att{};
-        att.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
-                             VK_COLOR_COMPONENT_A_BIT;
+        att.colorWriteMask =
+            VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
         att.blendEnable = VK_TRUE;
         att.srcColorBlendFactor = VK_BLEND_FACTOR_ZERO;
         att.dstColorBlendFactor = VK_BLEND_FACTOR_SRC_COLOR;
@@ -969,7 +987,8 @@ bool Showroom::create_pipelines(std::string& error) {
   if (result == VK_SUCCESS) result = make_module(kWorld_vert_spv, sizeof(kWorld_vert_spv), world_vert, "world.vert");
   if (result == VK_SUCCESS) result = make_module(kWorld_frag_spv, sizeof(kWorld_frag_spv), world_frag, "world.frag");
   if (result == VK_SUCCESS)
-    result = make_module(kWorld_opaque_frag_spv, sizeof(kWorld_opaque_frag_spv), world_opaque_frag, "world_opaque.frag");
+    result =
+        make_module(kWorld_opaque_frag_spv, sizeof(kWorld_opaque_frag_spv), world_opaque_frag, "world_opaque.frag");
   VkVertexInputBindingDescription world_binding{0, sizeof(WorldVertex), VK_VERTEX_INPUT_RATE_VERTEX};
   const VkVertexInputAttributeDescription world_attributes[7] = {
       {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(WorldVertex, position)},
@@ -1001,8 +1020,8 @@ bool Showroom::create_pipelines(std::string& error) {
                   &world_input, false, world_pipeline_layout_, cull_back, false, false, false, 0);
     queue_build(world_frag, r_.scene_format(), r_.samples_, true, true, 0, world_coverage_, world_vert, &world_input,
                 true, world_pipeline_layout_, VK_CULL_MODE_NONE, false, true, false, 2);
-    queue_build(world_frag, r_.scene_format(), r_.samples_, true, true, 0, world_coverage_day_, world_vert, &world_input,
-                true, world_pipeline_layout_, VK_CULL_MODE_NONE, false, true, false, 7);
+    queue_build(world_frag, r_.scene_format(), r_.samples_, true, true, 0, world_coverage_day_, world_vert,
+                &world_input, true, world_pipeline_layout_, VK_CULL_MODE_NONE, false, true, false, 7);
     queue_build(world_frag, r_.scene_format(), r_.samples_, true, true, 0, world_billboard_, world_vert, &world_input,
                 true, world_pipeline_layout_, VK_CULL_MODE_NONE, false, true, false, 4);
     queue_build(world_frag, r_.scene_format(), r_.samples_, true, false, 1, world_alpha_, world_vert, &world_input,
@@ -1015,12 +1034,10 @@ bool Showroom::create_pipelines(std::string& error) {
                 3);
     if (!guest_) {
       const VkFormat env_fmt = low_memory_mode_ ? r_.bloom_format() : VK_FORMAT_R16G16B16A16_SFLOAT;
-      queue_build(world_opaque_frag, env_fmt, VK_SAMPLE_COUNT_1_BIT, true, true, 0,
-                  env_world_opaque_, world_vert, &world_input, false, world_pipeline_layout_, cull_back, false, true,
-                  true, 0);
-      queue_build(world_frag, env_fmt, VK_SAMPLE_COUNT_1_BIT, true, true, 0,
-                  env_world_coverage_, world_vert, &world_input, true, world_pipeline_layout_, VK_CULL_MODE_NONE, false,
-                  true, true, 2);
+      queue_build(world_opaque_frag, env_fmt, VK_SAMPLE_COUNT_1_BIT, true, true, 0, env_world_opaque_, world_vert,
+                  &world_input, false, world_pipeline_layout_, cull_back, false, true, true, 0);
+      queue_build(world_frag, env_fmt, VK_SAMPLE_COUNT_1_BIT, true, true, 0, env_world_coverage_, world_vert,
+                  &world_input, true, world_pipeline_layout_, VK_CULL_MODE_NONE, false, true, true, 2);
     }
   }
   // The sun shadow pass (ours): depth only into the shadow map, biased;
@@ -1031,12 +1048,12 @@ bool Showroom::create_pipelines(std::string& error) {
                           VkCullModeFlags cull_mode, VkPipeline& out,
                           const VkSpecializationInfo* vert_spec_ov = nullptr) {
     VkPipeline* dst = &out;
-    tasks.emplace_back([&, vertex, fragment, input, pipe_layout, cull_mode, dst, vert_spec_ov](VkPipelineCache cache) -> VkResult {
-      const VkPipelineShaderStageCreateInfo stages[2] = {
-          {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vertex, "main",
-           vert_spec_ov},
-          {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fragment,
-           "main", nullptr}};
+    tasks.emplace_back([&, vertex, fragment, input, pipe_layout, cull_mode, dst,
+                        vert_spec_ov](VkPipelineCache cache) -> VkResult {
+      const VkPipelineShaderStageCreateInfo stages[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr,
+                                                          0, VK_SHADER_STAGE_VERTEX_BIT, vertex, "main", vert_spec_ov},
+                                                         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr,
+                                                          0, VK_SHADER_STAGE_FRAGMENT_BIT, fragment, "main", nullptr}};
       VkPipelineMultisampleStateCreateInfo multisample{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
       multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
       VkPipelineDepthStencilStateCreateInfo depth{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
@@ -1109,16 +1126,45 @@ bool Showroom::rebuild_msaa_pipelines(std::string& error) {
   if (!r_.device_ || guest_) return true;
   r_.wait_idle();
   VkDevice d = r_.device_;
-  for (VkPipeline* p : {&opaque_, &opaque_after_z_, &opaque_drive_, &opaque_drive_day_, &opaque_drive_clean_,
-                        &opaque_drive_night_clean_, &opaque_drive_after_z_,
-                        &opaque_inst_, &opaque_inst_day_, &opaque_inst_after_z_, &opaque_cutout_,
-                        &opaque_cutout_after_z_, &opaque_fade_,
-                        &car_z_prepass_, &glass_, &glass_mul_, &glass_add_,
-                        &env_car_opaque_, &mask_, &contact_shadow_pipe_, &world_opaque_, &world_opaque_day_,
-                        &world_opaque_after_z_, &world_opaque_dither_, &world_opaque_dither_day_, &world_z_prepass_,
-                        &world_coverage_, &world_coverage_day_, &world_billboard_, &world_alpha_, &world_alpha_day_,
+  for (VkPipeline* p : {&opaque_,
+                        &opaque_after_z_,
+                        &opaque_drive_,
+                        &opaque_drive_day_,
+                        &opaque_drive_clean_,
+                        &opaque_drive_night_clean_,
+                        &opaque_drive_after_z_,
+                        &opaque_cockpit_[0],
+                        &opaque_cockpit_[1],
+                        &opaque_inst_,
+                        &opaque_inst_day_,
+                        &opaque_inst_after_z_,
+                        &opaque_cutout_,
+                        &opaque_cutout_after_z_,
+                        &opaque_fade_,
+                        &car_z_prepass_,
+                        &glass_,
+                        &glass_mul_,
+                        &glass_add_,
+                        &env_car_opaque_,
+                        &mask_,
+                        &contact_shadow_pipe_,
+                        &world_opaque_,
+                        &world_opaque_day_,
+                        &world_opaque_after_z_,
+                        &world_opaque_dither_,
+                        &world_opaque_dither_day_,
+                        &world_z_prepass_,
+                        &world_coverage_,
+                        &world_coverage_day_,
+                        &world_billboard_,
+                        &world_alpha_,
+                        &world_alpha_day_,
                         &world_water_,
-                        &env_world_opaque_, &env_world_coverage_, &shadow_world_, &shadow_cutout_, &shadow_car_}) {
+                        &env_world_opaque_,
+                        &env_world_coverage_,
+                        &shadow_world_,
+                        &shadow_cutout_,
+                        &shadow_car_}) {
     if (*p) {
       vkDestroyPipeline(d, *p, nullptr);
       *p = VK_NULL_HANDLE;
@@ -1131,108 +1177,5 @@ bool Showroom::rebuild_msaa_pipelines(std::string& error) {
   if (!rebuild_vfx_msaa_pipelines(error)) return false;
   return true;
 }
-
-int run_precompile_shaders(int argc, char** argv) {
-  std::filesystem::path play_dir;
-  std::filesystem::path cache_path;
-  uint32_t msaa = 4;
-  bool post_on = true;
-  bool low_preset = false;
-  bool validation = std::getenv("SHIFT_VALIDATION") != nullptr;
-  for (int i = 1; i < argc; ++i) {
-    const std::string a = argv[i];
-    auto next = [&]() -> const char* { return i + 1 < argc ? argv[++i] : ""; };
-    if (a == "--play") play_dir = next();
-    else if (a == "--cache" || a == "--pipeline-cache") cache_path = next();
-    else if (a == "--msaa") msaa = uint32_t(std::max(1, std::atoi(next())));
-    else if (a == "--no-post") post_on = false;
-    else if (a == "--validation") validation = true;
-    else if (a == "--preset") {
-      const std::string p = next();
-      if (p == "low" || p == "low-power") {
-        low_preset = true;
-        msaa = 1;
-      }
-    }
-  }
-
-  Renderer::Options ropts{};
-  ropts.window = nullptr;
-  ropts.validation = validation;
-  ropts.msaa = msaa;
-  ropts.reverse_z = true;
-  ropts.backface_cull = true;
-  ropts.z_prepass = true;
-  ropts.post.enabled = post_on;
-  ropts.post.bloom = post_on && !low_preset;
-  ropts.shadow.size = low_preset ? 1024u : 2048u;
-  ropts.shadow.radius = low_preset ? 40.0f : 60.0f;
-  ropts.shadow.taps = low_preset ? 1u : 4u;
-  ropts.shadow.cascades = low_preset ? 2u : 3u;
-  if (const char* pc_env = std::getenv("SHIFT_PIPELINE_CACHE"); pc_env && *pc_env) {
-    ropts.pipeline_cache_path = pc_env;
-  } else if (!cache_path.empty()) {
-    ropts.pipeline_cache_path = cache_path;
-  } else if (!play_dir.empty()) {
-    ropts.pipeline_cache_path = play_dir / "cache" / "vk_pipeline_cache.bin";
-  } else {
-    ropts.pipeline_cache_path = std::filesystem::path("out") / "cache" / "vk_pipeline_cache.bin";
-  }
-
-  const auto t0 = std::chrono::steady_clock::now();
-  Renderer renderer;
-  std::string err;
-  if (!renderer.init(ropts, err)) {
-    std::fprintf(stderr, "carview --precompile-shaders: renderer init failed: %s\n", err.c_str());
-    return 1;
-  }
-  const bool had_cache = renderer.pipeline_cache_loaded();
-  int compiled_groups = 1;  // Renderer base + post + modern + UI
-
-  {
-    Showroom showroom(renderer);
-    showroom.set_low_memory_mode(low_preset);
-    showroom.init_minimal_for_precompile();
-    if (!showroom.upload(err)) {
-      std::fprintf(stderr, "carview --precompile-shaders: showroom upload failed: %s\n", err.c_str());
-      return 1;
-    }
-    ++compiled_groups;  // Showroom car/world/shadow/contact_shadow/env_prefilter + WorldGpu
-
-    // Sky + Stars (provide 1 dummy star so stars_pipe_ is also compiled).
-    world::RealTimeSkyAssets dummy_sky{};
-    dummy_sky.stars.emplace_back();
-    std::string sky_err;
-    if (showroom.upload_sky(dummy_sky, sky_err)) ++compiled_groups;
-    else std::fprintf(stderr, "carview --precompile-shaders: sky note: %s\n", sky_err.c_str());
-
-    // Car lights glow pipeline.
-    std::string cl_err;
-    if (showroom.upload_carlights({}, cl_err)) ++compiled_groups;
-    else std::fprintf(stderr, "carview --precompile-shaders: carlights note: %s\n", cl_err.c_str());
-
-    // VFX particles (alpha + additive) + skidmarks pipelines.
-    std::string vfx_err;
-    if (showroom.init_vfx(nullptr, vfx_err)) ++compiled_groups;
-    else std::fprintf(stderr, "carview --precompile-shaders: vfx note: %s\n", vfx_err.c_str());
-
-    // Hardware Ray Tracing / Path Tracing compute pipelines (when supported by device).
-    if (renderer.rt_supported()) {
-      std::string rt_err;
-      if (showroom.precompile_rt_pipelines(rt_err)) ++compiled_groups;
-      else std::fprintf(stderr, "carview --precompile-shaders: RT note: %s\n", rt_err.c_str());
-    }
-  }
-
-  renderer.save_pipeline_cache(false);
-  const double total_ms =
-      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-  std::printf("[aot] precompiled %d pipeline groups (msaa=%u, rt=%s, cache=%s) in %.1f ms -> %s (%.1f KiB)\n",
-              compiled_groups, renderer.sample_count(), renderer.rt_supported() ? "yes" : "no",
-              had_cache ? "warm" : "cold", total_ms, ropts.pipeline_cache_path.string().c_str(),
-              double(renderer.pipeline_cache_bytes()) / 1024.0);
-  return 0;
-}
-
 
 }  // namespace carview

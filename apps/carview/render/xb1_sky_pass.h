@@ -46,9 +46,25 @@ struct Xb1SkyIntegralParams {
   float fog_color[3] = {0.55f, 0.65f, 0.78f};
   float storm_weight = 0.0f;
   float overcast_weight = 0.0f;
+  float day_night_post = 0.0f;  // Retail FH1/FH2 DayNightPostProcess: 0.0 = day, 1.0 = night.
+  float sun_color_luma = 1.0f;
+  bool has_retail_night_atmo = false;
+  float night_atmo_bot[3] = {0.0f, 0.0f, 0.0f};
+  float night_atmo_top[3] = {0.0f, 0.0f, 0.0f};
+  float night_moon_color[3] = {0.0f, 0.0f, 0.0f};
   float blend_factor = 0.25f;
   bool force_reset = false;
 };
+
+struct Xb1SkyEvalResult {
+  Xb1SkyUbo ubo{};
+  float night_weight = 0.0f;
+  float solar_gate = 1.0f;
+  float eff_sun_intensity = 0.0f;
+};
+
+// Pure CPU evaluation of Xb1SkyUbo and solar intensity gating (shared with unit/GPU tests).
+Xb1SkyEvalResult eval_xb1_sky_ubo(const Xb1SkyIntegralParams& p);
 
 struct Xb1RainbowFrameState {
   bool active = false;

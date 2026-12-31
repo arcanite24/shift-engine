@@ -662,7 +662,6 @@ SHIFT_RENDER_API int32_t shift_render_submit_ui4_stream(ShiftRenderContext* ctx,
 SHIFT_RENDER_API void shift_render_trim_caches(ShiftRenderContext* ctx) {
   if (!ctx || !ctx->scene) return;
   ctx->scene->invalidate_async_world_live_keys();
-  ctx->renderer.wait_idle();
 }
 
 }  // extern "C"

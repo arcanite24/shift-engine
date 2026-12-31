@@ -66,7 +66,7 @@ std::shared_ptr<const CachedRenderUnit> build_single_unit(
     uint64_t unit_key, double unit_ox, double unit_oz, const world::IWorldBackend& backend,
     std::span<const world::WorldVisualBatch> batches, const world::MaterialProfile& mat, Showroom* primary,
     size_t& out_new_textures, std::string& out_error,
-    std::vector<std::shared_ptr<const WorldTextureData>>* out_textures = nullptr) {
+    std::vector<std::shared_ptr<const WorldTextureData>>* out_textures = nullptr, bool is_placed_prop = false) {
   WorldTriangles wt{};
   size_t tris = 0;
   if (!build_world_triangles_from_batches(backend, batches, mat, /*lights_host_key=*/nullptr, unit_ox, unit_oz, wt,
@@ -86,7 +86,8 @@ std::shared_ptr<const CachedRenderUnit> build_single_unit(
     add_all(m.texture), add_all(m.layer_b), add_all(m.splat), add_all(m.light_map);
     add_all(m.normal_map), add_all(m.ao_map), add_all(m.layer_c), add_all(m.spec_map);
     if (m.texture != kNoWorldTexture &&
-        (m.is_road != 0u || m.layers == 4u || m.blend == 0u || m.blend == 1u || m.blend >= 2u)) {
+        (!is_placed_prop ? (m.is_road != 0u || m.layers == 4u || m.blend == 0u || m.blend == 1u || m.blend >= 2u)
+                         : (m.is_road != 0u))) {
       req_tex.insert(m.texture);
       if (m.layers == 1u || m.layers == 2u) {
         if (m.layer_b != kNoWorldTexture) req_tex.insert(m.layer_b);
@@ -475,7 +476,7 @@ struct UnitBuildContext {
     std::vector<std::shared_ptr<const WorldTextureData>> local_decoded;
     auto* tex_sink = out_textures ? &local_decoded : nullptr;
     auto built = build_single_unit(item.unit_key, item.ox, item.oz, backend, span_batches, mat, primary, local_tex,
-                                   local_err, tex_sink);
+                                   local_err, tex_sink, /*is_placed_prop=*/!item.prop_groups.empty());
     if (!built) {
       failed.store(true, std::memory_order_relaxed);
       std::lock_guard<std::mutex> lock(err_mutex);

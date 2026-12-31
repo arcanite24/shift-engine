@@ -30,6 +30,7 @@
 #include "render/world_stream_trace.h"
 #include "render/world_texture_batch.h"
 #include "render/world_upload_scheduler.h"
+#include "shift/vfs/io_arbiter.h"
 #include "titles/shared/world_backend_render_source.h"
 #include "world/material_profile.h"
 #include "world/open_world_async_streamer.h"
@@ -69,13 +70,12 @@ std::vector<uint32_t> collect_required_base_textures(const WorldTriangles& wt) {
   std::unordered_set<uint32_t> unique;
   unique.reserve(wt.materials.size());
   for (const auto& m : wt.materials) {
-    if (m.texture != kNoWorldTexture && (m.is_road != 0u || m.layers == 4u || m.blend == 0u || m.blend == 1u)) {
-      unique.insert(m.texture);
-      if (m.layers == 1u || m.layers == 2u) {
-        if (m.layer_b != kNoWorldTexture) unique.insert(m.layer_b);
-        if (m.splat != kNoWorldTexture) unique.insert(m.splat);
-        if (m.layer_c != kNoWorldTexture) unique.insert(m.layer_c);
-      }
+    if (m.texture == kNoWorldTexture || (m.is_road == 0u && m.layers != 4u && m.blend != 0u && m.blend != 1u)) continue;
+    unique.insert(m.texture);
+    if (m.layers == 1u || m.layers == 2u) {
+      if (m.layer_b != kNoWorldTexture) unique.insert(m.layer_b);
+      if (m.splat != kNoWorldTexture) unique.insert(m.splat);
+      if (m.layer_c != kNoWorldTexture) unique.insert(m.layer_c);
     }
   }
   return std::vector<uint32_t>(unique.begin(), unique.end());
@@ -107,10 +107,10 @@ bool should_wait_for_stream_textures(Showroom* primary, const AsyncStreamResult&
                                ? std::chrono::duration<double, std::milli>(now - res.ready_time).count()
                                : 0.0;
   const bool far_jump = std::hypot(res.snapshot.origin_x - cur_ox, res.snapshot.origin_z - cur_oz) > 450.0;
-  const double timeout_ms = far_jump ? kMaxFarJumpTexWaitMs : kMaxRequiredTexWaitMs;
-  if (waited_ms >= timeout_ms) return false;
-  // Avoid scanning hundreds of required records under world_textures_mutex_ while queue is saturated.
-  if (queued >= kMaxDeferredTexQueueBeforeSwap) return true;
+  double timeout_ms = far_jump ? kMaxFarJumpTexWaitMs : kMaxRequiredTexWaitMs;
+  if (shift::vfs::StorageIoArbiter::instance().is_slow_storage())
+    timeout_ms = std::min(timeout_ms, far_jump ? 900.0 : 350.0);
+  if (waited_ms >= timeout_ms || queued >= kMaxDeferredTexQueueBeforeSwap) return waited_ms < timeout_ms;
   const size_t pending_req = world_material_residency::count_missing_or_pending_required(
       primary, res.required_base_textures, [primary](uint32_t rec) { return primary->has_world_texture(rec); });
   return world_material_residency::should_defer_world_swap(queued, kMaxDeferredTexQueueBeforeSwap, pending_req,
@@ -131,7 +131,6 @@ bool build_staged_from_render_cache(WorldRenderChunkCache& render_cache, const w
     return false;
   if (cancel_flag.load(std::memory_order_acquire)) return false;
   if (trace) trace->meshed = WorldStreamSample::Clock::now();
-
   WorldGeometry geom{};
   std::vector<Showroom::StagedWorld::TreeRaw> trees;
   std::vector<std::pair<uint64_t, std::vector<gpuworld::PropSpan>>> prop_spans;
@@ -139,10 +138,8 @@ bool build_staged_from_render_cache(WorldRenderChunkCache& render_cache, const w
   size_t chunk_count = 0;
   world_chunk_cache::assemble_delta_geometry(units, live_keys, arena_active, res.snapshot.origin_x,
                                              res.snapshot.origin_z, geom, trees, prop_spans, pins,
-                                             res.required_base_textures, chunk_count,
-                                             /*merge_static_draws=*/!arena_active);
-  res.world_tris = geom.triangles;
-  res.chunk_count = std::max<size_t>(chunk_count, geom.draws.empty() ? 0u : 1u);
+                                             res.required_base_textures, chunk_count, !arena_active);
+  res.world_tris = geom.triangles, res.chunk_count = std::max<size_t>(chunk_count, geom.draws.empty() ? 0u : 1u);
   world_upload_scheduler::set_priority_textures(primary, res.required_base_textures);
 
   std::shared_ptr<const void> pin_guard;

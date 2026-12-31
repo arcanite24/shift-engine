@@ -24,14 +24,14 @@ VkFormat select_depth_format(VkPhysicalDevice phys) {
   return VK_FORMAT_D24_UNORM_S8_UINT;
 }
 
-void populate_device_info(Renderer::DeviceInfo& info, const VkPhysicalDeviceProperties& props) {
+void populate_device_info(Renderer::DeviceInfo& info, const VkPhysicalDeviceProperties& props, VkDriverId driver_id) {
   info.device_name = props.deviceName;
   info.vendor_id = props.vendorID;
   info.device_id = props.deviceID;
   info.api_version = props.apiVersion;
   info.driver_version = props.driverVersion;
   info.is_moltenvk = (props.vendorID == 0x106Bu) || (std::strstr(props.deviceName, "Apple") != nullptr);
-  info.is_turnip = std::strstr(props.deviceName, "Turnip") != nullptr;
+  info.is_turnip = (driver_id == VK_DRIVER_ID_MESA_TURNIP) || (std::strstr(props.deviceName, "Turnip") != nullptr);
   info.has_timestamps = props.limits.timestampComputeAndGraphics == VK_TRUE;
   info.device_type = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU     ? "discrete"
                      : props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? "integrated"
@@ -115,14 +115,16 @@ void BorrowedVulkanBridge::apply_quality_preset(modern::GraphicsSettings& g, uin
   } else if (kMobile) {
     // Keep SSR off across mobile presets so B10G11R11_UFLOAT_PACK32 HDR stays active (half GMEM
     // bandwidth and zero full-scene pipeline recompilations when switching quality presets).
-    // Keep SSAO off on Mobile High as well so retail-faithful High stays on the fast GMEM/post
-    // path without forcing full-res depth resolve + 3-pass GTAO on passively cooled phones.
+    // On Mobile High (q2), keep GTAO/SSCS/volumetric off for the fast GMEM path; on Mobile Ultra
+    // (q3, 8 Elite flagship), enable lightweight GTAO while reserving SSCS & volumetric fog
+    // raymarch passes for Next-Gen (q6) so Turnip Gen8 stays cleanly under the 16.6 ms 60 fps budget.
+    const bool is_nextgen = (preset == SHIFT_RENDER_QUALITY_NEXTGEN);
     g.ssr = modern::SsrQuality::kOff;
-    g.ssao = (preset == SHIFT_RENDER_QUALITY_HIGH) ? modern::SsaoQuality::kOff : modern::SsaoQuality::kHigh;
-    g.contact_shadows =
-        (preset == SHIFT_RENDER_QUALITY_HIGH) ? modern::ContactShadows::kOff : modern::ContactShadows::kLow;
-    g.volumetric_fog =
-        (preset == SHIFT_RENDER_QUALITY_HIGH) ? modern::VolumetricFog::kOff : modern::VolumetricFog::kQuarter;
+    g.ssao = (preset == SHIFT_RENDER_QUALITY_HIGH)
+                 ? modern::SsaoQuality::kOff
+                 : (is_nextgen ? modern::SsaoQuality::kHigh : modern::SsaoQuality::kLow);
+    g.contact_shadows = is_nextgen ? modern::ContactShadows::kLow : modern::ContactShadows::kOff;
+    g.volumetric_fog = is_nextgen ? modern::VolumetricFog::kQuarter : modern::VolumetricFog::kOff;
   } else if (is_ultra) {
     // Align Desktop Ultra & Next-Gen with modern_settings.cpp SOTA Ultra preset.
     g.ssao = modern::SsaoQuality::kUltra, g.contact_shadows = modern::ContactShadows::kUltra;
@@ -140,7 +142,7 @@ void BorrowedVulkanBridge::apply_quality_preset(modern::GraphicsSettings& g, uin
     g.car_detail = false, g.max_lod = false;
   } else if (preset == SHIFT_RENDER_QUALITY_HIGH) {
     g.anisotropy = kMobile ? 8.0f : 16.0f, g.model_lod = g.draw_distance = modern::LodQuality::kHigh;
-    g.car_detail = !kMobile, g.max_lod = false;
+    g.car_detail = true, g.max_lod = false;
   } else {
     const bool med = (preset == SHIFT_RENDER_QUALITY_MEDIUM || preset == SHIFT_RENDER_QUALITY_RETAIL);
     g.anisotropy = (med && !kMobile) ? 8.0f : 4.0f;
@@ -212,7 +214,14 @@ bool BorrowedVulkanBridge::init_borrowed(Renderer& r, const ShiftBorrowedVulkanD
   }
   VkPhysicalDeviceProperties props{};
   vkGetPhysicalDeviceProperties(r.physical_, &props);
-  populate_device_info(r.device_info_, props);
+  VkPhysicalDeviceDepthStencilResolveProperties ds_props{
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES};
+  VkPhysicalDeviceDriverProperties drv_props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+  ds_props.pNext = &drv_props;
+  VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+  p2.pNext = &ds_props;
+  vkGetPhysicalDeviceProperties2(r.physical_, &p2);
+  populate_device_info(r.device_info_, props, drv_props.driverID);
   r.device_name_ = props.deviceName;
   r.device_vendor_id_ = props.vendorID;
   r.device_max_anisotropy_ = std::max(1.0f, props.limits.maxSamplerAnisotropy);
@@ -224,11 +233,6 @@ bool BorrowedVulkanBridge::init_borrowed(Renderer& r, const ShiftBorrowedVulkanD
       r.lazy_memory_supported_ = true;
     }
   }
-  VkPhysicalDeviceDepthStencilResolveProperties ds_props{
-      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES};
-  VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
-  p2.pNext = &ds_props;
-  vkGetPhysicalDeviceProperties2(r.physical_, &p2);
   r.depth_resolve_supported_ = (ds_props.supportedDepthResolveModes & VK_RESOLVE_MODE_SAMPLE_ZERO_BIT) != 0;
   VkFormatProperties b10_fp{};
   vkGetPhysicalDeviceFormatProperties(r.physical_, VK_FORMAT_B10G11R11_UFLOAT_PACK32, &b10_fp);
@@ -261,7 +265,7 @@ bool BorrowedVulkanBridge::init_borrowed(Renderer& r, const ShiftBorrowedVulkanD
   r.options_.shadow.size = desc.shadow_size ? desc.shadow_size : 2048u;
   r.options_.shadow.cascades = (desc.shadow_cascades == 3u) ? 3u : 2u;
 #ifdef __ANDROID__
-  r.options_.shadow.taps = 1u;
+  r.options_.shadow.taps = (desc.quality_preset >= SHIFT_RENDER_QUALITY_HIGH) ? 4u : 1u;
 #else
   r.options_.shadow.taps = 4u;
 #endif
@@ -341,7 +345,20 @@ bool BorrowedVulkanBridge::ensure_target_format_and_size(Renderer& r, uint32_t w
     const auto t0 = std::chrono::steady_clock::now();
     if (r.ui_ready_) std::fprintf(stderr, "ft: tgt %ux%u->%ux%u\n", r.target_width_, r.target_height_, width, height);
     if (r.hdr_.view || r.ui_ready_) r.wait_idle();
-    if (!r.create_targets(width, height, error)) return false;
+    // Always pre-allocate motion_vec_ and mblur_neighbor_ during borrowed target creation even when
+    // options_.post.motion_blur is currently false (e.g. SHIFT_POST_FX_TEMPORAL_UPSCALER with SGSR2,
+    // paused, or showroom) so sync_motion_targets() never enters a per-frame targets_dirty_ ->
+    // wait_idle() -> create_targets() loop or triggers mid-gameplay reallocation hitches.
+    const auto saved_vb = r.graphics_.velocity_blur;
+    const bool saved_mb = r.options_.post.motion_blur;
+    if (saved_vb == modern::VelocityBlur::kOff || saved_vb == modern::VelocityBlur::kRetail) {
+      r.graphics_.velocity_blur = modern::VelocityBlur::kLow;
+    }
+    r.options_.post.motion_blur = true;
+    const bool created = r.create_targets(width, height, error);
+    r.graphics_.velocity_blur = saved_vb;
+    r.options_.post.motion_blur = saved_mb;
+    if (!created) return false;
     r.targets_dirty_ = false;
     borrowed_timing::maybe_log_slow_borrowed_frame(borrowed_timing::elapsed_ms_since(t0), 0.0, width, height, format);
   }
@@ -350,27 +367,16 @@ bool BorrowedVulkanBridge::ensure_target_format_and_size(Renderer& r, uint32_t w
 
 bool BorrowedVulkanBridge::prewarm_targets_ex(Renderer& r, uint32_t width, uint32_t height, VkFormat format,
                                               bool want_motion_vectors, std::string& error) {
-  // Always pre-allocate motion_vec_ and mblur_neighbor_ during target creation so toggling
-  // motion blur mid-gameplay never triggers targets_dirty_ + wait_idle() reallocation hitches.
-  const auto saved_vb = r.graphics_.velocity_blur;
-  const bool saved_mb = r.options_.post.motion_blur;
-  if (saved_vb == modern::VelocityBlur::kOff || saved_vb == modern::VelocityBlur::kRetail) {
+  if (want_motion_vectors && r.graphics_.velocity_blur == modern::VelocityBlur::kOff) {
     r.graphics_.velocity_blur = modern::VelocityBlur::kLow;
-    r.targets_dirty_ = true;
   }
-  r.options_.post.motion_blur = true;
+  if (!r.motion_vec_.view || !r.mblur_neighbor_.view) r.targets_dirty_ = true;
   const bool ok = ensure_target_format_and_size(r, width, height, format, error);
   if (ok && !r.ui_ready_) {
     std::string ui_err;
     r.ui_ready_ = r.create_ui(ui_err);
     if (!r.ui_ready_) std::fprintf(stderr, "ft: prewarm create_ui failed: %s\n", ui_err.c_str());
   }
-  // Always restore the preset's velocity_blur mode (e.g. kRetail) after target pre-allocation;
-  // only keep kLow when the preset was kOff and a temporal upscaler explicitly requested motion vectors.
-  if (!want_motion_vectors || saved_vb != modern::VelocityBlur::kOff) {
-    r.graphics_.velocity_blur = saved_vb;
-  }
-  r.options_.post.motion_blur = saved_mb;
   return ok;
 }
 
@@ -420,6 +426,7 @@ void BorrowedVulkanBridge::sync_stepped_motion_history(Renderer& r, bool stepped
 }
 
 void BorrowedVulkanBridge::sync_motion_targets(Renderer& r, bool want_motion_vectors, bool hud_only_diff) {
+  if (!r.options_.post.enabled) return;
   const bool want_sota_tiles = r.graphics_.velocity_blur == modern::VelocityBlur::kLow ||
                                r.graphics_.velocity_blur == modern::VelocityBlur::kHigh;
   const bool need_mv =

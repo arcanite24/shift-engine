@@ -248,10 +248,10 @@ class MinimapStripRasterizer {
         const float src_a = std::clamp(m * ca, 0.0f, 1.0f);
         const float inv_a = 1.0f - src_a;
         auto* pixel = &rgba[i * 4u];
-        pixel[0] = uint8_t(std::lround(cr * src_a + float(pixel[0]) * inv_a));
-        pixel[1] = uint8_t(std::lround(cg * src_a + float(pixel[1]) * inv_a));
-        pixel[2] = uint8_t(std::lround(cb * src_a + float(pixel[2]) * inv_a));
-        const uint8_t sa_u8 = uint8_t(std::lround(src_a * 255.0f));
+        pixel[0] = uint8_t(cr * src_a + float(pixel[0]) * inv_a + 0.5f);
+        pixel[1] = uint8_t(cg * src_a + float(pixel[1]) * inv_a + 0.5f);
+        pixel[2] = uint8_t(cb * src_a + float(pixel[2]) * inv_a + 0.5f);
+        const uint8_t sa_u8 = uint8_t(src_a * 255.0f + 0.5f);
         if (sa_u8 > pixel[3]) pixel[3] = sa_u8;
       }
     }
@@ -313,6 +313,7 @@ class MinimapStripRasterizer {
     const float diw_dx = a0 * iw0 + a1 * iw1 + a2 * iw2, diw_dy = b0 * iw0 + b1 * iw1 + b2 * iw2;
     const float duw_dx = a0 * uw0 + a1 * uw1 + a2 * uw2, duw_dy = b0 * uw0 + b1 * uw1 + b2 * uw2;
     const float dvw_dx = a0 * vw0 + a1 * vw1 + a2 * vw2, dvw_dy = b0 * vw0 + b1 * vw1 + b2 * vw2;
+    const bool has_u = (v0.u != 0.0f || v1.u != 0.0f || v2.u != 0.0f);
 
     dirty_x0_ = std::min(dirty_x0_, min_x);
     dirty_x1_ = std::max(dirty_x1_, max_x);
@@ -320,27 +321,61 @@ class MinimapStripRasterizer {
     dirty_y1_ = std::max(dirty_y1_, max_y);
 
     const float px_start = float(min_x) + 0.5f;
+    const int span_x = max_x - min_x;
+    const float inv_a0 = (std::fabs(a0) > 1e-12f) ? (1.0f / a0) : 0.0f;
+    const float inv_a1 = (std::fabs(a1) > 1e-12f) ? (1.0f / a1) : 0.0f;
+    const float inv_a2 = (std::fabs(a2) > 1e-12f) ? (1.0f / a2) : 0.0f;
+    auto clip_edge = [](float row_w, float slope, float inv_slope, int& t0, int& t1) {
+      constexpr float kEps = -1e-4f;
+      if (slope > 1e-12f) {
+        const float cut = (kEps - row_w) * inv_slope;
+        if (cut > 0.0f) t0 = std::max(t0, int(std::floor(cut)));
+      } else if (slope < -1e-12f) {
+        const float cut = (kEps - row_w) * inv_slope;
+        t1 = std::min(t1, int(std::ceil(cut)));
+      } else if (row_w < kEps) {
+        t1 = -1;
+      }
+    };
+
     for (int y = min_y; y <= max_y; ++y) {
       const float py = float(y) + 0.5f;
-      float w0 = ((x1 - px_start) * (y2 - py) - (y1 - py) * (x2 - px_start)) * inv_a;
-      float w1 = ((x2 - px_start) * (y0 - py) - (y2 - py) * (x0 - px_start)) * inv_a;
+      const float w0_row = ((x1 - px_start) * (y2 - py) - (y1 - py) * (x2 - px_start)) * inv_a;
+      const float w1_row = ((x2 - px_start) * (y0 - py) - (y2 - py) * (x0 - px_start)) * inv_a;
+      const float w2_row = 1.0f - w0_row - w1_row;
+      int t0 = 0, t1 = span_x;
+      clip_edge(w0_row, a0, inv_a0, t0, t1);
+      clip_edge(w1_row, a1, inv_a1, t0, t1);
+      clip_edge(w2_row, a2, inv_a2, t0, t1);
+      if (t0 > t1) continue;
+      const float ft0 = float(t0);
+      float w0 = w0_row + a0 * ft0;
+      float w1 = w1_row + a1 * ft0;
+      const float w2_init = 1.0f - w0 - w1;
+      float iw = w0 * iw0 + w1 * iw1 + w2_init * iw2;
+      float vw = w0 * vw0 + w1 * vw1 + w2_init * vw2;
+      float uw = has_u ? (w0 * uw0 + w1 * uw1 + w2_init * uw2) : 0.0f;
       const size_t row = size_t(y) * size_;
-      for (int x = min_x; x <= max_x; ++x, w0 += a0, w1 += a1) {
+      const int xs0 = min_x + t0;
+      const int xs1 = min_x + t1;
+      for (int x = xs0; x <= xs1; ++x, w0 += a0, w1 += a1, iw += diw_dx, vw += dvw_dx, uw += duw_dx) {
         const float w2 = 1.0f - w0 - w1;
-        if (w0 < -1e-4f || w1 < -1e-4f || w2 < -1e-4f) continue;
-        const float iw = w0 * iw0 + w1 * iw1 + w2 * iw2;
-        if (iw <= 1e-7f) continue;
+        if (w0 < -1e-4f || w1 < -1e-4f || w2 < -1e-4f || iw <= 1e-7f) continue;
         const float w = 1.0f / iw;
-        const float u = (w0 * uw0 + w1 * uw1 + w2 * uw2) * w;
-        const float v = (w0 * vw0 + w1 * vw1 + w2 * vw2) * w;
-        const float du_dx = (duw_dx - u * diw_dx) * w;
-        const float du_dy = (duw_dy - u * diw_dy) * w;
+        const float v = vw * w;
         const float dv_dx = (dvw_dx - v * diw_dx) * w;
         const float dv_dy = (dvw_dy - v * diw_dy) * w;
-        const float grad2 = du_dx * du_dx + du_dy * du_dy + dv_dx * dv_dx + dv_dy * dv_dy;
+        float grad2 = dv_dx * dv_dx + dv_dy * dv_dy;
+        float d = std::fabs(v);
+        if (has_u) {
+          const float u = uw * w;
+          const float du_dx = (duw_dx - u * diw_dx) * w;
+          const float du_dy = (duw_dy - u * diw_dy) * w;
+          grad2 += du_dx * du_dx + du_dy * du_dy;
+          const float neg_u = std::clamp(-u, 0.0f, 1.0f);
+          if (neg_u > 0.0f) d = std::sqrt(neg_u * neg_u + v * v);
+        }
         const float half_inv_g = (grad2 > 1e-12f) ? (0.5f / std::sqrt(grad2)) : 1e6f;
-        const float neg_u = std::clamp(-u, 0.0f, 1.0f);
-        const float d = (neg_u > 0.0f) ? std::sqrt(neg_u * neg_u + v * v) : std::fabs(v);
         const float clamp_aa = std::clamp(half_inv_g, 0.0f, 1.0f);
         const float crisp = std::clamp(half_inv_g * (1.0f - 2.0f * d) + 0.5f, 0.0f, 1.0f);
         // Exact retail Pass 1 (PS=7006f51743, c255={0.75,0.5,1,2}) vs Pass 2 (PS=2c79ce39a3, c255={-2,0.5,1,0}).
@@ -393,10 +428,15 @@ void gather_contiguous_road_runs(const std::vector<std::pair<int, int>>& segment
 }
 
 void raster_road_pass(MinimapStripRasterizer& raster, std::vector<uint8_t>& rgba, const traffic::Roads& roads,
-                      const std::vector<RoadRun>& runs, const std::vector<uint32_t>& road_style_masks,
-                      std::span<const MapLineSymbolizer> symbols, bool pass1_fade, bool linearize_colors) {
+                      const DrivingMinimapProjection& proj, const std::vector<RoadRun>& runs,
+                      const std::vector<uint32_t>& road_style_masks, std::span<const MapLineSymbolizer> symbols,
+                      bool pass1_fade, bool linearize_colors) {
   static thread_local std::vector<std::array<double, 2>> pts_scratch;
   const size_t n = std::min<size_t>(symbols.size(), 32u);
+  const double px = proj.x(), pz = proj.z(), fx = proj.forward_x(), fz = proj.forward_z();
+  const double w0 = std::max(proj.range_m(), 10.0) * kMinimapCotHalfFov;
+  const double min_vis_fwd = -0.55 * w0;
+  const double rgt_inv_cot = 1.10 / kMinimapCotHalfFov;
   bool has_pending = false;
   MapProfileColor pending_col{};
   int pending_sort = 0;
@@ -414,11 +454,24 @@ void raster_road_pass(MinimapStripRasterizer& raster, std::vector<uint8_t>& rgba
       flush();
     }
     const uint32_t bit = 1u << si;
+    const double pad = double(sym.width) * 4.5 + 4.0;
     bool drew = false;
     for (const auto& run : runs) {
       if ((road_style_masks[run.road_idx] & bit) == 0u) continue;
       const auto& road = roads.roads()[run.road_idx];
       if (run.last_pt >= road.points.size()) continue;
+      double fwd_max = -1e30, rgt_min = 1e30, rgt_max = -1e30;
+      for (uint32_t k = run.first_pt; k <= run.last_pt; ++k) {
+        const double dx = road.points[k].x - px, dz = road.points[k].z - pz;
+        const double fwd = dx * fx + dz * fz;
+        const double rgt = dx * fz - dz * fx;
+        if (fwd > fwd_max) fwd_max = fwd;
+        if (rgt < rgt_min) rgt_min = rgt;
+        if (rgt > rgt_max) rgt_max = rgt;
+      }
+      if (fwd_max + pad < min_vis_fwd) continue;
+      const double max_rgt = (kMinimapCosPitch * std::max(fwd_max + pad, 0.0) + w0) * rgt_inv_cot + pad;
+      if (rgt_min > max_rgt || rgt_max < -max_rgt) continue;
       pts_scratch.clear();
       pts_scratch.reserve(size_t(run.last_pt - run.first_pt + 1u));
       for (uint32_t k = run.first_pt; k <= run.last_pt; ++k) {
@@ -488,44 +541,59 @@ void raster_barn_find_ellipses(std::vector<uint8_t>& rgba, uint32_t size, const 
                                ? style.barn_find_ellipse.alpha_mask.a
                                : 51u;
   const float fill_a = std::clamp(float(retail_a) / 255.0f, 0.0f, 1.0f);
-  const float inv_r = 1.0f / (0.5f * float(size));
+  const double inv_r = 1.0 / (0.5 * double(size));
   const double w0 = range_m * kMinimapCotHalfFov;
+  const double p_x = proj.x(), p_z = proj.z(), fx = proj.forward_x(), fz = proj.forward_z();
+  double inv_rx[9]{}, inv_rz[9]{};
+  for (size_t ei = 0u; ei < vis_n; ++ei) {
+    inv_rx[ei] = 1.0 / double(visible[ei].rx);
+    inv_rz[ei] = 1.0 / double(visible[ei].rz);
+  }
   for (uint32_t y = 0; y < size; ++y) {
-    const float py = float((double(y) + 0.5) * double(inv_r) - 1.0);
+    const double py = (double(y) + 0.5) * inv_r - 1.0;
+    const double py2 = py * py;
+    if (py2 > 1.02) continue;
     // Fade smoothly well before unproject_radar()'s horizon/far cutoffs so large ellipses never clip flat on top.
-    const double denom = kMinimapCotSinPitch + double(py) * kMinimapCosPitch;
+    const double denom = kMinimapCotSinPitch + py * kMinimapCosPitch;
     if (denom <= 0.08) continue;
-    const double forward = ((kMinimapCarNdcY - double(py)) * w0) / denom;
+    const double forward = ((kMinimapCarNdcY - py) * w0) / denom;
     if (forward > range_m * 7.5 || forward < -range_m * 1.5) continue;
     const float t_dist = std::clamp(float((range_m * 7.5 - forward) / (range_m * 5.0)), 0.0f, 1.0f);
     const float t_denom = std::clamp(float((denom - 0.08) / 0.28), 0.0f, 1.0f);
     const float hf_raw = t_dist * t_denom;
     const float horizon_fade = hf_raw * hf_raw * (3.0f - 2.0f * hf_raw);
     if (horizon_fade <= 0.001f) continue;
+    const double w_clip = std::max(w0 * 0.25, kMinimapCosPitch * forward + w0);
+    const double rgt_scale = w_clip / kMinimapCotHalfFov;
+    const double base_wx = p_x + forward * fx;
+    const double base_wz = p_z + forward * fz;
+    const double max_px = std::sqrt(1.02 - py2);
+    const int x0 = std::max(0, int(std::floor((1.0 - max_px) / inv_r)));
+    const int x1 = std::min(int(size) - 1, int(std::ceil((1.0 + max_px) / inv_r)));
     const size_t row = size_t(y) * size;
-    for (uint32_t x = 0; x < size; ++x) {
-      const float px = float((double(x) + 0.5) * double(inv_r) - 1.0);
-      if (px * px + py * py > 1.02f) continue;
-      double wx = 0.0, wz = 0.0;
-      if (!proj.unproject_radar(px, py, wx, wz)) continue;
+    const float alpha_scale = fill_a * horizon_fade * 255.0f;
+    for (int x = x0; x <= x1; ++x) {
+      const double px = (double(x) + 0.5) * inv_r - 1.0;
+      if (px * px + py2 > 1.02) continue;
+      const double right = px * rgt_scale;
+      const double wx = base_wx + right * fz;
+      const double wz = base_wz - right * fx;
       float best_cov = 0.0f;
       for (size_t ei = 0u; ei < vis_n; ++ei) {
         const auto& e = visible[ei];
-        const double ex = (wx - e.x) / double(e.rx);
-        const double ez = (wz - e.z) / double(e.rz);
-        const double d = std::sqrt(ex * ex + ez * ez);
-        if (d < 1.03) {
-          const float cov = std::clamp(float((1.015 - d) / 0.03), 0.0f, 1.0f);
-          best_cov = std::max(best_cov, cov);
-        }
+        const double ex = (wx - e.x) * inv_rx[ei];
+        const double ez = (wz - e.z) * inv_rz[ei];
+        const double d2 = ex * ex + ez * ez;
+        if (d2 >= 1.0609) continue;
+        const float cov = std::clamp(float((1.015 - std::sqrt(d2)) / 0.03), 0.0f, 1.0f);
+        if (cov > best_cov) best_cov = cov;
       }
       if (best_cov <= 0.0f) continue;
-      auto* pix = &rgba[(row + x) * 4u];
-      const float sa = best_cov * fill_a * horizon_fade;
-      pix[0] = uint8_t(std::lround(float(fill.r)));
-      pix[1] = uint8_t(std::lround(float(fill.g)));
-      pix[2] = uint8_t(std::lround(float(fill.b)));
-      pix[3] = uint8_t(std::lround(std::clamp(sa, 0.0f, 1.0f) * 255.0f));
+      auto* pix = &rgba[(row + size_t(x)) * 4u];
+      pix[0] = fill.r;
+      pix[1] = fill.g;
+      pix[2] = fill.b;
+      pix[3] = uint8_t(std::clamp(best_cov * alpha_scale, 0.0f, 255.0f) + 0.5f);
     }
   }
 }
@@ -587,7 +655,7 @@ void raster_driving_minimap(std::vector<uint8_t>& rgba, uint32_t size, const Dri
   // Exact retail 2-pass rendering (#779 / freeroam.fh1frame #3765..#3812):
   // Pass 1: ALL outer dark casings (line_fade_lr, PS=7006f51743) across ALL roads + track BEFORE any solid fill.
   if (have_roads) {
-    raster_road_pass(raster, rgba, *roads, road_runs, road_style_masks, style.roads, /*pass1_fade=*/true,
+    raster_road_pass(raster, rgba, *roads, projection, road_runs, road_style_masks, style.roads, /*pass1_fade=*/true,
                      linearize_for_ui4_gamma2);
   }
   if (have_track) {
@@ -599,7 +667,7 @@ void raster_driving_minimap(std::vector<uint8_t>& rgba, uint32_t size, const Dri
   }
   // Pass 2: ALL crisp solid fills (line_coloured_noalpha / line_coloured, PS=2c79ce39a3, clipped to |v|<=0.5).
   if (have_roads) {
-    raster_road_pass(raster, rgba, *roads, road_runs, road_style_masks, style.roads, /*pass1_fade=*/false,
+    raster_road_pass(raster, rgba, *roads, projection, road_runs, road_style_masks, style.roads, /*pass1_fade=*/false,
                      linearize_for_ui4_gamma2);
   }
   if (have_track) {

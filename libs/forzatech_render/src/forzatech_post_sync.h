@@ -162,16 +162,17 @@ inline void sync_fh1_tod_post_settings(const world::TodSystem& tod_system, const
   ps.vignette_amount = std::clamp(tod_state.vignette_amount, 0.0f, 1.0f);
   ps.paired_vignette = !tod_system.zones.vignette_templates.empty();
   constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
-  const float vt_fb = std::min(vt.min_intensity, vt.max_intensity) >= 0.95f ? vt.min_intensity : 0.0f;
-  const float vb_fb = std::min(vb.min_intensity, vb.max_intensity) >= 0.95f ? vb.min_intensity : 0.0f;
-  ps.vig_top_opacity = std::clamp(vt.color[3] > 0.001f ? vt.color[3] : vt_fb, 0.0f, 1.0f);
+  // Retail FH1 overwrites vignette alpha each frame with blended MinIntensity * VignetteAmount *
+  // (camera_mode == cockpit ? 0 : 1), ignoring XML ColorA/MaxIntensity so zone blends stay C1-smooth.
+  const float cam_vig_scale = is_cockpit ? 0.0f : 1.0f;
+  ps.vig_top_opacity = std::clamp(vt.min_intensity * cam_vig_scale, 0.0f, 1.0f);
   ps.vig_top_center[0] = vt.pos_x;
   ps.vig_top_center[1] = vt.pos_y;
   ps.vig_top_radius[0] = std::max(vt.scale_x, 0.005f);
   ps.vig_top_radius[1] = std::max(vt.scale_y, 0.005f);
   ps.vig_top_rot = vt.angle_deg * kDegToRad;
   ps.vig_top_feather = std::clamp(vt.power, 0.25f, 8.0f);
-  ps.vig_bot_opacity = std::clamp(vb.color[3] > 0.001f ? vb.color[3] : vb_fb, 0.0f, 1.0f);
+  ps.vig_bot_opacity = std::clamp(vb.min_intensity * cam_vig_scale, 0.0f, 1.0f);
   ps.vig_bot_center[0] = vb.pos_x;
   ps.vig_bot_center[1] = vb.pos_y;
   ps.vig_bot_radius[0] = std::max(vb.scale_x, 0.005f);

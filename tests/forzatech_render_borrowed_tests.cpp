@@ -584,6 +584,104 @@ int verify_player_motion_pass_gpu(HostVulkan& host, uint32_t w, uint32_t h, VkFo
   return rc;
 }
 
+int verify_temporal_upscaler_motion_targets_stable(HostVulkan& host, VkFormat fmt) {
+  // Regression test for Astra SGSR2 80% per-frame wait_idle()+create_targets() loop:
+  // prewarm at 1024x576, resize to 960x540 with want_motion_vectors=1 and
+  // SHIFT_POST_FX_TEMPORAL_UPSCALER (16u, which blocks post motion_blur), and verify
+  // motion_view is non-null and handle-stable across 5 consecutive frames.
+  ShiftBorrowedVulkanDesc desc = make_borrowed_desc(host);
+  desc.quality_preset = SHIFT_RENDER_QUALITY_ULTRA;
+  ShiftRenderContext* ctx = nullptr;
+  char err[512]{};
+  if (shift_render_create(&desc, &ctx, err, sizeof(err)) != 0 || !ctx) return 30;
+  if (shift_render_prewarm_ex(ctx, 1024u, 576u, uint32_t(fmt), 1u, err, sizeof(err)) != 0) {
+    shift_render_destroy(ctx);
+    return 31;
+  }
+  constexpr uint32_t kW = 960u, kH = 540u;
+  TargetObjects tgt{};
+  if (!tgt.create(host, kW, kH, fmt)) {
+    shift_render_destroy(ctx);
+    return 32;
+  }
+  ShiftCarState car{};
+  car.stable_id = 77;
+  std::snprintf(car.media_name, sizeof(car.media_name), "test_sgsr2_car");
+  car.orientation_quat[3] = 1.0f;
+  car.is_player = 1;
+  car.fade_alpha = 1.0f;
+  ShiftVkObject stable_mv = 0u, stable_depth = 0u;
+  int rc = 0;
+  for (uint64_t f = 0; f < 5u; ++f) {
+    vkResetCommandBuffer(tgt.cmd, 0);
+    vkResetFences(host.device, 1, &tgt.fence);
+    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(tgt.cmd, &bi);
+    ShiftFrameDesc frame{};
+    frame.frame_seq = f + 1u;
+    double eye[3] = {0.0, 2.2, -6.5 + double(f) * 0.25};
+    double tgt_pt[3] = {0.0, 0.8, double(f) * 0.25};
+    build_test_vp(eye, tgt_pt, double(kW) / double(kH), frame.view_proj_d);
+    std::memcpy(frame.eye_d, eye, sizeof(eye));
+    frame.near_plane = 0.25f;
+    frame.far_plane = 4000.0f;
+    frame.proj00 = float(1.0 / (std::tan(30.0 * 3.14159265 / 180.0) * (double(kW) / double(kH))));
+    frame.proj11 = -float(1.0 / std::tan(30.0 * 3.14159265 / 180.0));
+    frame.time_of_day_sec = 45000.0f;
+    frame.real_time_sec = float(f) * 0.016f;
+    frame.dt_sec = 0.016f;
+    frame.post_fx_flags = 16u;  // SHIFT_POST_FX_TEMPORAL_UPSCALER -> ps.motion_blur = false
+    frame.want_motion_vectors = 1u;
+    frame.car_count = 1u;
+    frame.cars = &car;
+    ShiftRenderTargetDesc target{};
+    target.cmd = tgt.cmd;
+    target.color_image = reinterpret_cast<ShiftVkObject>(tgt.color_img);
+    target.color_view = reinterpret_cast<ShiftVkObject>(tgt.color_view);
+    target.color_format = uint32_t(fmt);
+    target.color_final_layout = uint32_t(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    target.width = kW;
+    target.height = kH;
+    ShiftRenderFrameOutput out{};
+    if (shift_render_record_frame(ctx, &frame, &target, &out, err, sizeof(err)) != 0) {
+      rc = 33;
+      break;
+    }
+    vkEndCommandBuffer(tgt.cmd);
+    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    si.commandBufferCount = 1u;
+    si.pCommandBuffers = &tgt.cmd;
+    if (vkQueueSubmit(host.queue0, 1u, &si, tgt.fence) != VK_SUCCESS ||
+        vkWaitForFences(host.device, 1u, &tgt.fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
+      rc = 34;
+      break;
+    }
+    if (out.motion_view == 0u || out.motion_width != kW || out.motion_height != kH || out.depth_view == 0u) {
+      std::fprintf(stderr, "sgsr2 motion test f=%llu missing targets mv=%llu (%ux%u) depth=%llu\n",
+                   static_cast<unsigned long long>(f), static_cast<unsigned long long>(out.motion_view),
+                   out.motion_width, out.motion_height, static_cast<unsigned long long>(out.depth_view));
+      rc = 35;
+      break;
+    }
+    if (f == 0u) {
+      stable_mv = out.motion_view;
+      stable_depth = out.depth_view;
+    } else if (out.motion_view != stable_mv || out.depth_view != stable_depth) {
+      std::fprintf(stderr, "sgsr2 motion test f=%llu recreated targets (mv %llu->%llu depth %llu->%llu)\n",
+                   static_cast<unsigned long long>(f), static_cast<unsigned long long>(stable_mv),
+                   static_cast<unsigned long long>(out.motion_view), static_cast<unsigned long long>(stable_depth),
+                   static_cast<unsigned long long>(out.depth_view));
+      rc = 36;
+      break;
+    }
+  }
+  tgt.destroy(host.device);
+  shift_render_destroy(ctx);
+  if (vkQueueWaitIdle(host.queue0) != VK_SUCCESS) return 37;
+  return rc;
+}
+
 }  // namespace
 
 int main() {
@@ -690,7 +788,8 @@ int main() {
   tgt.destroy(host.device);
   const int pm_rc = verify_player_motion_pass_gpu(host, kW, kH, kFmt);
   const int d3_rc = (pm_rc == 0) ? verify_deferred_3d_init_phase1_hud_then_3d(host, kW, kH, kFmt) : pm_rc;
+  const int sg_rc = (d3_rc == 0) ? verify_temporal_upscaler_motion_targets_stable(host, kFmt) : d3_rc;
   host.destroy();
-  if (d3_rc != 0) return d3_rc;
+  if (sg_rc != 0) return sg_rc;
   return (non_zero > (kW * kH) / 4u && out.depth_image != 0u && out.output_is_pre_gamma_sqrt == 1u) ? 0 : 10;
 }

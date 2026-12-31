@@ -1410,8 +1410,7 @@ void WorldGpu::record_draw(VkCommandBuffer cmd, const DrawParams& p) {
             ? cov_pipe
             : ((b == gpuworld::kOpaqueDither || b == gpuworld::kOpaqueDitherDecal) ? dither_pipe : solid_pipe);
     if (pipeline != bound) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound = pipeline);
-    if (b == gpuworld::kOpaqueFar || (kAndroidVrs && (b == gpuworld::kOpaque || b == gpuworld::kOpaqueDither ||
-                                                      b == gpuworld::kCutout || b == gpuworld::kCutoutDecal)))
+    if (b == gpuworld::kOpaqueFar || (kAndroidVrs && (b == gpuworld::kOpaque || b == gpuworld::kOpaqueDither)))
       r_.apply_vrs(cmd);
     else
       r_.reset_vrs(cmd);
@@ -1429,10 +1428,7 @@ void WorldGpu::record_draw(VkCommandBuffer cmd, const DrawParams& p) {
   }
   if (gen.trees_count > 0 && tree_pipe) {
     vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f), vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, tree_pipe);
-    if (kAndroidVrs)
-      r_.apply_vrs(cmd);
-    else
-      r_.reset_vrs(cmd);
+    r_.reset_vrs(cmd);
     vkCmdDrawIndirect(cmd, s.tree_cmd.buffer, 0, 1, sizeof(VkDrawIndirectCommand));
     r_.mark(cmd, "wg_tree");
   }

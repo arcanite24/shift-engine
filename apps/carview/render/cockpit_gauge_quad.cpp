@@ -49,7 +49,7 @@ void CockpitGaugeQuad::destroy_image_and_staging() {
 
 void CockpitGaugeQuad::shutdown() {
   if (!r_.device_) return;
-  r_.wait_idle();
+  if (tex_.image) r_.wait_idle();
   destroy_image_and_staging();
   if (sampler_) {
     vkDestroySampler(r_.device_, sampler_, nullptr);
@@ -83,7 +83,7 @@ bool CockpitGaugeQuad::ensure_resources(uint32_t w, uint32_t h) {
   }
   if (tex_.image && width_ == w && height_ == h) return true;
 
-  r_.wait_idle();
+  if (tex_.image) r_.wait_idle();
   destroy_image_and_staging();
 
   const VkDeviceSize vb_bytes = 4u * sizeof(Vertex);

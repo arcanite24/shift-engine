@@ -32,6 +32,7 @@ add_library(carview_render STATIC
   showroom_car_material.cpp
   showroom_car_state.cpp
   showroom_pipelines.cpp
+  render/showroom_precompile.cpp
   showroom_upload.cpp
   showroom_draw.cpp
   showroom_shadows.cpp

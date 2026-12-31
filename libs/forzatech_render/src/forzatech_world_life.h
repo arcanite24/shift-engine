@@ -2,7 +2,6 @@
 // for the embedded Shift Engine ForzaTech native renderer.
 #pragma once
 
-#include <array>
 #include <filesystem>
 #include <string>
 #include <unordered_set>
@@ -10,6 +9,7 @@
 
 #include "drive/surface_types.h"
 #include "drive/vehicle.h"
+#include "forzatech_bone_interp.h"
 #include "forzatech_crowd_flashes.h"
 #include "forzatech_particle_reconcile.h"
 #include "forzatech_vfx_surface.h"
@@ -162,6 +162,7 @@ class ForzaTechWorldLife {
   WorldAnimResult anim_result_scratch_;
   std::vector<world::AnimatedPgeoInstance> base_pgeo_insts_;
   std::vector<world::AnimatedPgeoInstance> pgeo_insts_;
+  AnimBoneInterpolator bone_interp_;
   std::vector<world::ExternalSmashBody> ext_smash_scratch_;
   std::vector<std::string> particle_tex_scratch_;
   bool had_runtime_pgeos_ = false;

@@ -329,6 +329,8 @@ Showroom::~Showroom() {
                        opaque_drive_clean_,
                        opaque_drive_night_clean_,
                        opaque_drive_after_z_,
+                       opaque_cockpit_[0],
+                       opaque_cockpit_[1],
                        opaque_inst_,
                        opaque_inst_day_,
                        opaque_inst_after_z_,

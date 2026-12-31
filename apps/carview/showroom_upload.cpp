@@ -1286,7 +1286,7 @@ void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
   {
     std::lock_guard<std::mutex> lock(deferred_uploads_mutex_);
     if (!world_upload_scheduler::prioritize_deferred_queue(this, deferred_world_textures_)) {
-      if (gpu_table_refresh_pending_ && arena_on() && (world_frame_ & 3ull) == 0ull)
+      if (gpu_table_refresh_pending_ && arena_on() && (world_frame_ & 3ull) == 1ull)
         gpu_table_refresh_pending_ = false, gpu_table_dirty_ = true;
       return;
     }

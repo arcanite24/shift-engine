@@ -67,9 +67,12 @@ size_t SceneHost::evict_unused_car_assets(std::span<const size_t> keep_indices) 
   }
   if (any_gpu_wait) {
     if (primary_) primary_->set_instances({});
-    r_.wait_idle();
+    else
+      r_.wait_idle();
   }
 
+  auto doomed_guests = std::make_shared<std::vector<std::unique_ptr<Showroom>>>();
+  auto doomed_bakes = std::make_shared<std::vector<std::shared_ptr<carview::SharedCarBakes>>>();
   size_t evicted_count = 0u;
   for (size_t i = 0u; i < cars_.size(); ++i) {
     if (cars_[i].evicted || is_kept(i)) continue;
@@ -79,10 +82,18 @@ size_t SceneHost::evict_unused_car_assets(std::span<const size_t> keep_indices) 
       if (primary_) primary_->set_draw_car(false);
     }
     for (auto& g : slot.guests) {
-      if (g) g->skip_wait_idle_on_destroy();
+      if (g) {
+        g->skip_wait_idle_on_destroy();
+        if (primary_) doomed_guests->push_back(std::move(g));
+      }
     }
     slot.guests.clear();
-    slot.bakes.reset();
+    if (slot.bakes) {
+      if (primary_)
+        doomed_bakes->push_back(std::move(slot.bakes));
+      else
+        slot.bakes.reset();
+    }
     slot.pending_guest_clones = 0u;
     slot.has_custom_livery = false;
     slot.custom_livery_rgba.clear();
@@ -94,6 +105,12 @@ size_t SceneHost::evict_unused_car_assets(std::span<const size_t> keep_indices) 
     slot.voxel_damage.reset();
     slot.evicted = true;
     ++evicted_count;
+  }
+  if (primary_ && (!doomed_guests->empty() || !doomed_bakes->empty())) {
+    primary_->retire([doomed_guests = std::move(doomed_guests), doomed_bakes = std::move(doomed_bakes)]() mutable {
+      doomed_guests.reset();
+      doomed_bakes.reset();
+    });
   }
   return evicted_count;
 }

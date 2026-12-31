@@ -317,10 +317,15 @@ float sky_fbm(vec2 p) {
   }
   return v;
 }
+// Guard high-exponent / zero-base pow() in highp so Adreno FP16 mediump never produces NaN/Inf.
+highp float safe_pow_hp(highp float base, highp float exp_v) {
+  return (base <= 1e-6) ? 0.0 : pow(base, exp_v);
+}
+
 vec3 sky_colour(vec3 dir, vec3 up, vec3 sun) {
   float h = dot(dir, up);
-  float hc = clamp(h, 0.0, 1.0);
-  float toward = max(dot(dir, sun), 0.0);
+  highp float hc = clamp(float(h), 0.0, 1.0);
+  highp float toward = max(float(dot(dir, sun)), 0.0);
   if (frame.sun_color.w >= 0.0) {
     // Dynamic Time-of-Day sky reflection & fallback (SPEC-SKY-AND-TOD §§3-4):
     // scales horizon, zenith, sun scatter, and clouds by actual TOD luminance and sun elevation
@@ -331,10 +336,10 @@ vec3 sky_colour(vec3 dir, vec3 up, vec3 sun) {
     vec3 tod_horizon = mix(frame.fog_color.rgb * 1.45, frame.sky_color.rgb * 0.72, night_amt * 0.55) +
                        vec3(0.016, 0.022, 0.036) * night_amt;
     vec3 tod_zenith = frame.sky_color.rgb * mix(1.25, 0.45, night_amt) + vec3(0.012, 0.018, 0.032) * night_amt;
-    vec3 sky = mix(tod_horizon, tod_zenith, pow(hc, 0.55));
+    vec3 sky = mix(tod_horizon, tod_zenith, float(safe_pow_hp(hc, 0.55)));
     // Warm horizon in-scattering only while sun is near or above horizon.
-    sky = mix(sky, frame.fog_scatter.rgb, pow(toward, 6.0) * (1.0 - hc) * 0.55 * day_vis);
-    sky += frame.sun_color.rgb * (pow(toward, 64.0) * 0.55 + pow(toward, 900.0) * 5.0) * day_vis;
+    sky = mix(sky, frame.fog_scatter.rgb, float(safe_pow_hp(toward, 6.0) * (1.0 - hc)) * 0.55 * day_vis);
+    sky += frame.sun_color.rgb * float(safe_pow_hp(toward, 64.0) * 0.55 + safe_pow_hp(toward, 900.0) * 5.0) * day_vis;
     if (h > 0.02) {
       vec3 side = normalize(abs(up.y) < 0.9 ? cross(up, vec3(0, 1, 0)) : cross(up, vec3(1, 0, 0)));
       vec3 fwd = cross(side, up);
@@ -346,15 +351,15 @@ vec3 sky_colour(vec3 dir, vec3 up, vec3 sun) {
                        frame.sun_color.rgb * (0.65 * max(sun_elev, 0.0) * day_vis) +
                        vec3(0.028, 0.036, 0.052) * night_amt;
       vec3 cloud = mix(cloud_lit * 0.65, cloud_lit * 1.15, smoothstep(0.5, 0.9, c));
-      cloud += frame.sun_color.rgb * pow(toward, 8.0) * 0.30 * day_vis;
+      cloud += frame.sun_color.rgb * float(safe_pow_hp(toward, 8.0)) * 0.30 * day_vis;
       sky = mix(sky, cloud, cover * mix(0.82, 0.52, night_amt));
     }
     return max(sky, vec3(0.0)) * (h < 0.0 ? 0.65 : 1.0);
   }
-  vec3 sky = mix(kSkyHorizon, kSkyZenith, pow(hc, 0.55));
+  vec3 sky = mix(kSkyHorizon, kSkyZenith, float(safe_pow_hp(hc, 0.55)));
   // Haze warms towards the sun, low down.
-  sky = mix(sky, vec3(0.80, 0.70, 0.55), pow(toward, 6.0) * (1.0 - hc) * 0.55);
-  sky += kSunColour * (pow(toward, 64.0) * 0.6 + pow(toward, 900.0) * 6.0);
+  sky = mix(sky, vec3(0.80, 0.70, 0.55), float(safe_pow_hp(toward, 6.0) * (1.0 - hc)) * 0.55);
+  sky += kSunColour * float(safe_pow_hp(toward, 64.0) * 0.6 + safe_pow_hp(toward, 900.0) * 6.0);
   if (h > 0.02) {  // none lower: the clouds thin out to nothing there
     // A plane 1 unit above: its point along dir, in the up frame.
     vec3 side = normalize(abs(up.y) < 0.9 ? cross(up, vec3(0, 1, 0)) : cross(up, vec3(1, 0, 0)));
@@ -364,7 +369,7 @@ vec3 sky_colour(vec3 dir, vec3 up, vec3 sun) {
     float c = sky_fbm(uv * 1.6);
     float cover = smoothstep(0.48, 0.78, c) * smoothstep(0.02, 0.22, h);
     vec3 cloud = mix(vec3(0.62, 0.65, 0.70), vec3(1.05, 1.0, 0.94), smoothstep(0.5, 0.9, c));
-    cloud += kSunColour * pow(toward, 8.0) * 0.35;
+    cloud += kSunColour * float(safe_pow_hp(toward, 8.0)) * 0.35;
     sky = mix(sky, cloud, cover * 0.85);
   }
   return sky * (h < 0.0 ? 0.85 : 1.0);
@@ -396,10 +401,10 @@ highp float spec_aa_power(highp float p, highp float normal_var) {
 
 // Distance haze fallback when dynamic ToD is inactive (legacy showroom mode).
 vec3 haze_colour(vec3 dir, vec3 up, vec3 sun) {
-  float hc = clamp(dot(dir, up), 0.0, 1.0);
-  vec3 c = mix(kSkyHorizon, kSkyZenith, pow(hc, 0.55));
-  float toward = max(dot(dir, sun), 0.0);
-  return mix(c, vec3(0.80, 0.70, 0.55), pow(toward, 6.0) * (1.0 - hc) * 0.55);
+  highp float hc = clamp(float(dot(dir, up)), 0.0, 1.0);
+  vec3 c = mix(kSkyHorizon, kSkyZenith, float(safe_pow_hp(hc, 0.55)));
+  highp float toward = max(float(dot(dir, sun)), 0.0);
+  return mix(c, vec3(0.80, 0.70, 0.55), float(safe_pow_hp(toward, 6.0) * (1.0 - hc)) * 0.55);
 }
 mediump float haze_transmittance(highp vec3 position, mediump vec3 up) {
   highp vec3 to = position - frame.eye.xyz;

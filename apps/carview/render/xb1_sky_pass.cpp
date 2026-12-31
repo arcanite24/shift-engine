@@ -157,10 +157,18 @@ void destroy_rb_state(Xb1RainbowState& st) {
   st = {};
 }
 
-void pack_xb1_sky_ubo(const Xb1SkyIntegralParams& p, const Xb1TodAtmoSample& s, Xb1SkyUbo& u) {
+void pack_xb1_sky_ubo(const Xb1SkyIntegralParams& p, const Xb1TodAtmoSample& s, Xb1SkyEvalResult& out) {
   const float g = std::clamp(s.mie_phase, -0.95f, 0.985f), g2 = g * g;
-  const float night_w = 1.0f - std::clamp((p.sun_dir[1] + 0.14f) / 0.24f, 0.0f, 1.0f);
+  const float geom_night_w = 1.0f - std::clamp((p.sun_dir[1] + 0.14f) / 0.24f, 0.0f, 1.0f);
+  // Retail FH1/FH2 DayNightPostProcess is 0.0 = daytime, 1.0 = nighttime (SKY_AND_TOD.md).
+  const float dnp_night_w = p.is_moon ? 1.0f : std::clamp(p.day_night_post, 0.0f, 1.0f);
+  const float night_w = std::max(geom_night_w, dnp_night_w);
   const float nw = night_w * night_w * (3.0f - 2.0f * night_w);
+  const float day_w = 1.0f - nw;
+  const float day_post = p.is_moon ? 0.0f : (1.0f - std::clamp(p.day_night_post, 0.0f, 1.0f));
+  const float luma_gate = std::clamp(p.sun_color_luma / 0.05f, 0.0f, 1.0f);
+  const float solar_gate = p.is_moon ? 0.0f : std::min(day_post, std::max(luma_gate, day_post * 0.35f));
+
   const float ml =
       std::sqrt(p.moon_dir[0] * p.moon_dir[0] + p.moon_dir[1] * p.moon_dir[1] + p.moon_dir[2] * p.moon_dir[2]);
   const float mx = ml > 1e-4f ? p.moon_dir[0] / ml : 0.0f;
@@ -169,14 +177,31 @@ void pack_xb1_sky_ubo(const Xb1SkyIntegralParams& p, const Xb1TodAtmoSample& s, 
   constexpr float kMg = 0.72f, kMg2 = kMg * kMg;
   const float ov = std::clamp(p.overcast_weight, 0.0f, 1.0f), st = std::clamp(p.storm_weight, 0.0f, 1.0f);
   const float cs = s.cloud_storm_darken, rt = p.real_time_sec * 0.002f;
-  u = Xb1SkyUbo{
+
+  // Match live retail 360 open-world night radiance (sky ~0.003..0.015, moon ~0.02..0.05) so night
+  // auto-exposure preserves deep starry skies without blowing airglow/moon halo out to pale blue-grey.
+  float ag_bot[3] = {0.005f * nw, 0.009f * nw, 0.018f * nw};
+  float ag_top[3] = {0.002f * nw, 0.004f * nw, 0.009f * nw};
+  float mg_col[3] = {0.060f * nw, 0.075f * nw, 0.100f * nw};
+  if (p.has_retail_night_atmo) {
+    for (int i = 0; i < 3; ++i) {
+      ag_bot[i] = std::clamp(p.night_atmo_bot[i], 0.0f, 0.025f) * nw;
+      ag_top[i] = std::clamp(p.night_atmo_top[i], 0.0f, 0.015f) * nw;
+      mg_col[i] = std::clamp(p.night_moon_color[i], 0.0f, 0.050f) * (0.30f * nw);
+    }
+  }
+
+  out.night_weight = nw;
+  out.solar_gate = solar_gate;
+  out.eff_sun_intensity = s.sun_intensity * solar_gate;
+  out.ubo = Xb1SkyUbo{
       {3.0f / (16.0f * kPi), (3.0f / (8.0f * kPi)) * ((1.0f - g2) / (2.0f + g2)), 1.0f + g2, 2.0f * g},
-      {0.018f * nw, 0.036f * nw, 0.072f * nw, 2.2f},
-      {0.006f * nw, 0.012f * nw, 0.028f * nw, 1.4f},
+      {ag_bot[0], ag_bot[1], ag_bot[2], 2.2f},
+      {ag_top[0], ag_top[1], ag_top[2], 1.4f},
       {mx, my, mz, 1.0f},
-      {0.34f * nw, 0.40f * nw, 0.52f * nw, (3.0f / (8.0f * kPi)) * ((1.0f - kMg2) / (2.0f + kMg2))},
+      {mg_col[0], mg_col[1], mg_col[2], (3.0f / (8.0f * kPi)) * ((1.0f - kMg2) / (2.0f + kMg2))},
       {1.0f + kMg2, 2.0f * kMg, 48.0f, cs},
-      {0.08f, 0.07f, 0.06f, 4.0f},
+      {0.08f * day_w, 0.07f * day_w, 0.06f * day_w, 4.0f},
       {std::clamp(s.cubemap_global_scale, 0.15f, 1.5f), 6.0f, std::max(s.sky_fog_density, 0.0f),
        std::max(s.sky_fog_near_dist, 0.0f)},
       {std::max(p.fog_color[0], 0.0f), std::max(p.fog_color[1], 0.0f), std::max(p.fog_color[2], 0.0f), 0.0f},
@@ -184,7 +209,7 @@ void pack_xb1_sky_ubo(const Xb1SkyIntegralParams& p, const Xb1TodAtmoSample& s, 
        std::clamp(0.35f + 0.50f * ov * (1.0f - 0.5f * st), 0.15f, 1.0f),
        std::clamp(0.20f + 0.80f * std::max(ov, st), 0.10f, 1.0f), std::clamp(0.10f + 0.90f * st, 0.05f, 1.0f)},
       {std::fmod(rt * 0.2f, 1.0f), std::fmod(rt * 0.3f, 1.0f), std::fmod(rt * 1.0f, 1.0f), std::fmod(rt * 0.7f, 1.0f)},
-      {0.22f * cs, 0.24f * cs, 0.28f * cs, 0.35f},
+      {0.22f * cs * day_w, 0.24f * cs * day_w, 0.28f * cs * day_w, 0.35f * day_w},
       {2.0f, 1.25f, 1.25f, std::clamp(s.cubemap_global_scale, 0.2f, 1.3f)},
   };
 }
@@ -207,9 +232,9 @@ bool create_sky_state(VkDevice dev, VmaAllocator alloc, VkPipelineCache cache, V
     return false;
   st.ubo_mapped = binfo.pMappedData;
   Xb1SkyIntegralParams def_p{};
-  Xb1SkyUbo def_u{};
-  pack_xb1_sky_ubo(def_p, eval_xb1_tod_atmosphere(12.0f, 0.0f, 0.0f), def_u);
-  std::memcpy(st.ubo_mapped, &def_u, sizeof(def_u));
+  Xb1SkyEvalResult def_eval{};
+  pack_xb1_sky_ubo(def_p, eval_xb1_tod_atmosphere(12.0f, 0.0f, 0.0f), def_eval);
+  std::memcpy(st.ubo_mapped, &def_eval.ubo, sizeof(def_eval.ubo));
 
   const VkDescriptorSetLayoutBinding bnd[2] = {
       {0u, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1u, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
@@ -360,6 +385,13 @@ bool create_rb_pipeline(const Xb1RainbowPassParams& p, Xb1RainbowState& st) {
 
 }  // namespace
 
+Xb1SkyEvalResult eval_xb1_sky_ubo(const Xb1SkyIntegralParams& p) {
+  const Xb1TodAtmoSample s = eval_xb1_tod_atmosphere(p.tod_hours, p.storm_weight, p.overcast_weight);
+  Xb1SkyEvalResult out{};
+  pack_xb1_sky_ubo(p, s, out);
+  return out;
+}
+
 bool ensure_xb1_sky_resources(const void* owner, VkDevice dev, VmaAllocator alloc, VkPipelineCache cache, VkSampler smp,
                               VkImageView& out_lut_view, VkBuffer& out_ubo_buf, VkDeviceSize& out_ubo_size) {
   out_lut_view = VK_NULL_HANDLE;
@@ -416,11 +448,11 @@ bool record_xb1_sky_integral(const void* owner, VkCommandBuffer cmd, const Xb1Sk
   }
 
   const Xb1TodAtmoSample s = eval_xb1_tod_atmosphere(p.tod_hours, p.storm_weight, p.overcast_weight);
-  Xb1SkyUbo ubo{};
-  pack_xb1_sky_ubo(p, s, ubo);
+  Xb1SkyEvalResult ev{};
+  pack_xb1_sky_ubo(p, s, ev);
   barrier_buf(cmd, st.ubo_buf, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_UNIFORM_READ_BIT,
               VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
-  vkCmdUpdateBuffer(cmd, st.ubo_buf, 0u, sizeof(ubo), &ubo);
+  vkCmdUpdateBuffer(cmd, st.ubo_buf, 0u, sizeof(ev.ubo), &ev.ubo);
   barrier_buf(cmd, st.ubo_buf, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
               VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_UNIFORM_READ_BIT);
 
@@ -443,7 +475,7 @@ bool record_xb1_sky_integral(const void* owner, VkCommandBuffer cmd, const Xb1Sk
              VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
 
   AtmoIntegralCb cb{
-      {p.sun_dir[0], p.sun_dir[1], p.sun_dir[2], s.sun_intensity},
+      {p.sun_dir[0], p.sun_dir[1], p.sun_dir[2], ev.eff_sun_intensity},
       {s.rayleigh_rgb[0], s.rayleigh_rgb[1], s.rayleigh_rgb[2], s.rayleigh_scatter},
       {s.rayleigh_extinction, s.mie_scatter, s.mie_extinction, std::clamp(p.blend_factor, 0.05f, 1.0f)},
       {6360.0f, 6420.0f, 0.1f, (p.force_reset || !st.prev_valid) ? 1.0f : 0.0f},

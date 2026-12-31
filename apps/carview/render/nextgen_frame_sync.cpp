@@ -156,13 +156,15 @@ void pack_nextgen_frame_uniforms(ShowroomFrame& f, const modern::NextGenGraphics
 
 void sync_nextgen_frame_uniforms(const void* owner_key, ShowroomFrame& f, const modern::NextGenGraphicsSettings& ng,
                                  bool indoor_showroom, float tunnel_blend, const double* world_origin_xz,
-                                 const float* world_transform, const drive::LampShaderVectors* lamps) {
+                                 const float* world_transform, const drive::LampShaderVectors* lamps,
+                                 float solar_elev_override) {
   if (!ng.any_active()) {
     pack_nextgen_frame_uniforms(f, ng, nullptr, nullptr, nullptr);
     return;
   }
+  const float eff_solar_elev = (solar_elev_override > -1.5f) ? solar_elev_override : f.key_light[1];
   const NextGenWeatherRuntime w =
-      modern::step_nextgen_weather_for(owner_key, f.env_basis_x[3], ng, f.key_light[1], indoor_showroom, tunnel_blend);
+      modern::step_nextgen_weather_for(owner_key, f.env_basis_x[3], ng, eff_solar_elev, indoor_showroom, tunnel_blend);
   pack_nextgen_frame_uniforms(f, ng, &w, world_origin_xz, world_transform);
   if (indoor_showroom) {
     // Indoor venues keep sky_hidden_ active; clear atmosphere bits so static indoor sky/backdrop domes stay intact.

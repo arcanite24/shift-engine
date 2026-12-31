@@ -114,7 +114,7 @@ void ForzaTechUi4CustomBridge::set_frame_context(std::array<float, 3> world_pos,
 void ForzaTechUi4CustomBridge::prewarm_map(carview::ShiftFixedFuncUiExecutor& exec, uint32_t canvas_w,
                                            uint32_t canvas_h) {
   // Single-shot cold-start prewarm only (FH1/FH2 RTT path; FM4 composites CUSTOM_MAP inline).
-  if (exec.fm4_alpha_sq()) return;
+  if (exec.fm4_alpha_sq() || exec.stream_has_map_pass()) return;
   if (cached_map_exec_ == &exec && cached_map_view_ != VK_NULL_HANDLE) return;
   if (!hud_ || !hud_->has_roads()) return;
   if (std::fabs(world_pos_[0]) <= 1e-3f && std::fabs(world_pos_[2]) <= 1e-3f) return;
@@ -187,6 +187,13 @@ uint64_t collect_hud_map_inputs(const ShiftDrivingHudState* hud_state, bool& out
         (uint64_t(int64_t(std::llround(gps_route.back()[1]))) << 16u));
   }
   return sig;
+}
+
+void fill_fallback_minimap_rgba(std::vector<uint8_t>& rgba, uint32_t dim) {
+  rgba.assign(size_t(dim) * size_t(dim) * 4u, 0u);
+  for (size_t i = 0; i < size_t(dim) * size_t(dim); ++i) {
+    rgba[i * 4u + 0u] = 18u, rgba[i * 4u + 1u] = 22u, rgba[i * 4u + 2u] = 28u, rgba[i * 4u + 3u] = 220u;
+  }
 }
 
 }  // namespace
@@ -272,16 +279,14 @@ void ForzaTechUi4CustomBridge::handle_map(carview::ShiftFixedFuncUiExecutor& exe
   }
   if (!rendered) {
     if (is_fm4_inline) return;
-    // Clean visible dark-slate fallback when nav roads are not loaded in synthetic unit-test fixtures.
-    map_rgba_scratch_.assign(size_t(dim) * size_t(dim) * 4u, 0u);
-    for (size_t i = 0; i < size_t(dim) * size_t(dim); ++i) {
-      map_rgba_scratch_[i * 4u + 0u] = 18u;
-      map_rgba_scratch_[i * 4u + 1u] = 22u;
-      map_rgba_scratch_[i * 4u + 2u] = 28u;
-      map_rgba_scratch_[i * 4u + 3u] = 220u;
-    }
+    fill_fallback_minimap_rgba(map_rgba_scratch_, dim);
   }
   // render_custom_map_rgba pre-linearizes into linear RGBA8 (is_srgb=false) for single sqrt() encode in ui4_ff.frag.
+  // Invalidate cached view prior to resize/re-upload so a failed upload never re-binds a retired view.
+  if (cached_map_exec_ == &exec && (cached_map_rtt_id_ != rtt_id || cached_map_dim_ != cache_dim ||
+                                    cached_map_cw_ != upload_w || cached_map_ch_ != upload_h)) {
+    cached_map_view_ = VK_NULL_HANDLE;
+  }
   VkImageView view = VK_NULL_HANDLE;
   const bool uploaded = embed_in_canvas
                             ? exec.upload_external_rgba_subrect_cmd(cmd, rtt_id, upload_w, upload_h, vx, vy, dim, dim,
@@ -305,6 +310,9 @@ void ForzaTechUi4CustomBridge::handle_map(carview::ShiftFixedFuncUiExecutor& exe
     cached_map_in_race_ = in_race;
     cached_map_age_s_ = 0.0f;
     ++map_renders_;
+  } else {
+    cached_map_exec_ = nullptr;
+    cached_map_view_ = VK_NULL_HANDLE;
   }
 }
 

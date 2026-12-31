@@ -2142,6 +2142,23 @@ else()
 endif()
 add_test(NAME shadow_stability_parity_tests COMMAND shadow_stability_parity_tests)
 
+add_executable(wave2_parity_perf_tests wave2_parity_perf_tests.cpp
+  ../apps/carview/render/showroom_autovista_bones.cpp)
+target_compile_definitions(wave2_parity_perf_tests PRIVATE
+  SHIFT_AUTOVISTA_BONES_NO_SHOWROOM
+  SHIFT_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_include_directories(wave2_parity_perf_tests PRIVATE
+  ../apps/carview
+  ../libs/forzatech_render/include
+  ../libs/forzatech_render/src)
+target_link_libraries(wave2_parity_perf_tests PRIVATE shift_world shift_vfs shift_core)
+if(MSVC)
+  target_compile_options(wave2_parity_perf_tests PRIVATE /W4)
+else()
+  target_compile_options(wave2_parity_perf_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME wave2_parity_perf_tests COMMAND wave2_parity_perf_tests)
+
 if(SHIFT_BUILD_CARVIEW AND SHIFT_BUILD_FORZATECH_RENDER AND NOT EMSCRIPTEN)
   add_executable(xb1_shader_probe_tests xb1_shader_probe_tests.cpp xb1_slice1_post_probes.cpp xb1_slice2_sky_probes.cpp
                                         xb1_slice3_weather_probes.cpp xb1_slice4_pbr_probes.cpp

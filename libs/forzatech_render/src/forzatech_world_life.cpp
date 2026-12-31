@@ -305,9 +305,7 @@ void ForzaTechWorldLife::step_vehicles_vfx(const ShiftFrameDesc& frame, float dt
   prev_player_x_ = p0.position[0];
   prev_player_z_ = p0.position[2];
   has_prev_player_ = true;
-  if (auth_particles) {
-    if (auth_skids) return;
-  }
+  if (auth_particles && auth_skids) return;
   ++skid_frame_stamp_;
   const uint32_t max_cars =
       std::min<uint32_t>(frame.car_count, static_cast<uint32_t>(world::SkidMarkSystem::kMaxSkidVehicles));
@@ -614,19 +612,22 @@ void ForzaTechWorldLife::push_world_anim(const ShiftFrameDesc& frame, const driv
   const bool pulse_due = has_runtime_pgeos && should_refresh_pgeo_pulse(frame, pgeo_pulse_accum_s_, rt_changed);
   const bool auth_needs_clear = auth_anim_pgeo && !has_runtime_pgeos && !pgeo_insts_.empty();
   const float pgeo_dt = (frame.is_paused || frame.is_rewinding) ? 0.0f : std::clamp(frame.dt_sec, 0.001f, 0.05f);
+  const bool is_cut =
+      frame.gameplay_phase == SHIFT_GAMEPLAY_PHASE_CUTSCENE || (frame.post_fx_flags & SHIFT_POST_FX_CAMERA_CUT) != 0u;
+  const bool bone_dirty = has_runtime_pgeos && pgeo_dt > 0.0f && bone_interp_.has_active_blend();
   if (should_refresh_runtime_pgeos(pgeo_updated, auth_needs_clear, had_runtime_pgeos_ != has_runtime_pgeos,
-                                   last_runtime_pgeo_count_, rt_obj_count, rt_changed, pulse_due, pgeo_anim_accum_s_,
-                                   pgeo_dt)) {
+                                   last_runtime_pgeo_count_, rt_obj_count, rt_changed || bone_dirty, pulse_due,
+                                   pgeo_anim_accum_s_, pgeo_dt, 1.0f / 60.0f, is_cut)) {
     const size_t base_n = auth_anim_pgeo ? 0u : base_pgeo_insts_.size();
-    const bool copy_base = (pgeo_updated || pgeo_insts_.size() < base_n) && base_n > 0u;
     pgeo_insts_.resize(base_n);
-    if (copy_base) std::copy(base_pgeo_insts_.begin(), base_pgeo_insts_.end(), pgeo_insts_.begin());
+    if ((pgeo_updated || pgeo_insts_.size() < base_n) && base_n > 0u)
+      std::copy(base_pgeo_insts_.begin(), base_pgeo_insts_.end(), pgeo_insts_.begin());
     if (has_runtime_pgeos || auth_anim_pgeo) append_runtime_pgeos_to(anim_world_.catalog(), frame, ground, pgeo_insts_);
+    bone_interp_.apply(pgeo_insts_, pgeo_dt, (frame.post_fx_flags & SHIFT_POST_FX_CAMERA_CUT) != 0u);
     had_runtime_pgeos_ = has_runtime_pgeos, last_runtime_pgeo_sig_ = rt_sig, last_runtime_pgeo_count_ = rt_obj_count,
     pgeo_pulse_accum_s_ = 0.0f;
     const auto tp0 = WorldLifeTiming::Clock::now();
-    scene.set_pgeo_instances(pgeo_insts_, frame.gameplay_phase == SHIFT_GAMEPLAY_PHASE_CUTSCENE ||
-                                              (frame.post_fx_flags & SHIFT_POST_FX_CAMERA_CUT) != 0u);
+    scene.set_pgeo_instances(pgeo_insts_, is_cut);
     if (wt) wt->pg += WorldLifeTiming::ms(tp0, WorldLifeTiming::Clock::now()), wt->ni = pgeo_insts_.size();
   }
   const auto td0 = WorldLifeTiming::Clock::now();
@@ -661,12 +662,8 @@ void ForzaTechWorldLife::update_and_push(const ShiftFrameDesc& frame, float tod_
       const auto tsm = WorldLifeTiming::Clock::now();
       step_smashables(frame, dt, ground, scene), wt.sm += WorldLifeTiming::ms(tsm, WorldLifeTiming::Clock::now());
       if (!auth_particles) {
-        const std::array<float, 3> focus =
-            (frame.cars && frame.car_count > 0u)
-                ? std::array<float, 3>{float(frame.cars[0].position[0]), float(frame.cars[0].position[1]),
-                                       float(frame.cars[0].position[2])}
-                : std::array<float, 3>{float(frame.eye_d[0]), float(frame.eye_d[1]), float(frame.eye_d[2])};
-        particle_sys_.update_world_emitters(focus, tod_hour, dt);
+        const double* fp = (frame.cars && frame.car_count > 0u) ? frame.cars[0].position : frame.eye_d;
+        particle_sys_.update_world_emitters({float(fp[0]), float(fp[1]), float(fp[2])}, tod_hour, dt);
       }
     }
     if (!auth_particles || particle_sys_.live_count() > 0u) particle_sys_.step(dt, wind_dir, 1.45f);
@@ -738,7 +735,7 @@ void ForzaTechWorldLife::update_and_push(const ShiftFrameDesc& frame, float tod_
       scene.set_particles(alpha_sprites_, add_sprites_, particle_sys_.used_textures(), near_p, cockpit);
       particle_cache_.dirty = true;
       particle_cache_.had_particles =
-          particle_sys_.live_count() > 0u || !alpha_sprites_.empty() || !add_sprites_.empty();
+          (particle_sys_.live_count() > 0u) || !alpha_sprites_.empty() || !add_sprites_.empty();
     }
   }
   push_world_anim(frame, ground, ground_shared, renderer, scene, &wt);

@@ -578,8 +578,8 @@ void test_misc_plastic2_and_fiesta_contracts() {
          "SHADER-MISC-P2: dielectric misc, FM3 plastic2 mix(PaintColor*PaintScale,t0,a), and unclamped spec-AA");
   expect(frag_src.find("mix(0.70, 1.0, lit * sun_hemi)") != std::string::npos &&
              frag_src.find("max(lit, 0.10) * misc_occ") != std::string::npos &&
-             frag_src.find("eval_car_cockpit_specular(klass, submat, in_cockpit_interior, n_geom, s.r, view, key, "
-                           "direct_col,") != std::string::npos &&
+             frag_src.find("eval_car_cockpit_specular(kIsCockpitInt ? kInterior : klass, submat, "
+                           "in_cockpit_interior, n_geom,") != std::string::npos &&
              cp_src.find("highp float geom_spec_var_raw)") != std::string::npos &&
              paint_src.find("0.65 * clamp(v_prt_sh.x, 0.02, 1.0)") != std::string::npos,
          "PASSA-3: shaded <misc> 0.70 env/0.10 shadow, cockpit spec-AA, and carbon_fiber PRT occlusion");

@@ -535,7 +535,7 @@ void test_fm4_p32_filmic_skybox_curb_headliner_and_nc() {
             wt_glsl.find("if ((flags & kFlagAuxSplat) != 0u && ((wmf & kWmfSplatGreen) != 0u))") == std::string::npos,
         "P3.2-F4 + NC: SHLDR_BLND_SPEC_DEPOSIT_5 mixes Blend_A/Blend_B via kWmfSplatGreen (no dead kFlagAuxSplat)");
   check(shift::core::read_text_file(root / "apps/carview/shaders/car_families/car_cockpit_family.glsl", cp_glsl) &&
-            cp_glsl.find("is_fm4_headliner") != std::string::npos &&
+            cp_glsl.find("is_v16_headliner") != std::string::npos &&
             cp_glsl.find("draw.params.w > 0.001") != std::string::npos &&
             shift::core::read_text_file(root / "apps/carview/showroom_car_material.cpp", mat_cpp) &&
             mat_cpp.find("push.params[3] = std::clamp(lin_avg, 0.005f, 1.0f);") != std::string::npos &&

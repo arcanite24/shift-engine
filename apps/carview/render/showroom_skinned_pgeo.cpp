@@ -4,10 +4,12 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 #include "renderer.h"
 #include "showroom.h"
@@ -26,10 +28,23 @@ struct SlotBuf {
   bool valid = false;
 };
 
+struct SkinnedMeshKey {
+  uint64_t instance_id = 0u;
+  uint32_t submesh_index = 0u;
+  bool operator==(const SkinnedMeshKey&) const = default;
+};
+
+struct SkinnedMeshKeyHash {
+  size_t operator()(const SkinnedMeshKey& k) const noexcept {
+    return std::hash<uint64_t>{}(k.instance_id ^ (uint64_t(k.submesh_index) * 0x9E3779B97F4A7C15ull));
+  }
+};
+
 struct SkinnedMeshRing {
   std::array<SlotBuf, kSlots> slots{};
   uint32_t last_slot = 0u;
   uint32_t write_cursor = 0u;
+  uint32_t missing_hold_frames = 0u;
   bool has_any = false;
   uint64_t last_bones_hash = 0u;
   uint16_t last_bone_count = 0u;
@@ -39,18 +54,21 @@ struct SkinnedMeshRing {
 };
 
 struct OwnerState {
-  std::unordered_map<const void*, SkinnedMeshRing> rings;
+  std::unordered_map<SkinnedMeshKey, SkinnedMeshRing, SkinnedMeshKeyHash> rings;
+  std::array<std::vector<SlotBuf>, kSlots> retired{};
+  uint32_t last_drained_slot = UINT32_MAX;
 };
 
 struct UnpackedPaletteCache {
   const void* src_ptr = nullptr;
   uint16_t bone_count = 0u;
   uint64_t hash = 0u;
-  std::array<world::PgeoUnpackedBone, 256> bones{};
+  std::array<world::PgeoUnpackedBone, kMaxSkinnedPgeoBones> bones{};
 };
 
 std::mutex g_mu;
 std::unordered_map<const Showroom*, OwnerState> g_states;
+std::atomic<uint64_t> g_skipped_unskinned{0u};
 thread_local const Showroom* tl_batch_owner = nullptr;
 thread_local OwnerState* tl_batch_state = nullptr;
 
@@ -76,10 +94,20 @@ const UnpackedPaletteCache& get_unpacked_palette(const world::PgeoBone32* bones,
   if (cache.src_ptr == bones && cache.bone_count == bone_count && cache.hash == bones_hash) return cache;
   for (uint32_t bi = 0u; bi < uint32_t(bone_count); ++bi) {
     world::PgeoUnpackedBone& dst = cache.bones[bi];
-    dst.t[0] = bones[bi].trans[0];
-    dst.t[1] = bones[bi].trans[1];
-    dst.t[2] = bones[bi].trans[2];
-    for (int k = 0; k < 9; ++k) dst.r[k] = world::pgeo_half_to_float(bones[bi].rot_f16[k]);
+    const bool finite_t =
+        std::isfinite(bones[bi].trans[0]) && std::isfinite(bones[bi].trans[1]) && std::isfinite(bones[bi].trans[2]);
+    dst.t[0] = finite_t ? bones[bi].trans[0] : 0.0f;
+    dst.t[1] = finite_t ? bones[bi].trans[1] : 0.0f;
+    dst.t[2] = finite_t ? bones[bi].trans[2] : 0.0f;
+    bool finite_r = true;
+    for (int k = 0; k < 9; ++k) {
+      dst.r[k] = world::pgeo_half_to_float(bones[bi].rot_f16[k]);
+      if (!std::isfinite(dst.r[k])) finite_r = false;
+    }
+    if (!finite_r) {
+      dst.r[0] = dst.r[4] = dst.r[8] = 1.0f;
+      dst.r[1] = dst.r[2] = dst.r[3] = dst.r[5] = dst.r[6] = dst.r[7] = 0.0f;
+    }
   }
   cache.src_ptr = bones;
   cache.bone_count = bone_count;
@@ -122,8 +150,8 @@ bool skin_and_pack_direct(const world::AnimatedPgeoSubmesh& sm, const world::Pge
     float onx = 0.0f, ony = 0.0f, onz = 0.0f;
 
     if (v.bone_weights[1] == 0u && v.bone_weights[2] == 0u && v.bone_weights[3] == 0u) {
-      if (v.bone_weights[0] == 0u || v.bone_indices[0] >= bone_count) return false;
-      const world::PgeoUnpackedBone& b = palette[v.bone_indices[0]];
+      const uint32_t bi = std::min<uint32_t>(v.bone_indices[0], bone_count - 1u);
+      const world::PgeoUnpackedBone& b = palette[bi];
       ox = px * b.r[0] + py * b.r[3] + pz * b.r[6] + b.t[0];
       oy = px * b.r[1] + py * b.r[4] + pz * b.r[7] + b.t[1];
       oz = px * b.r[2] + py * b.r[5] + pz * b.r[8] + b.t[2];
@@ -135,8 +163,7 @@ bool skin_and_pack_direct(const world::AnimatedPgeoSubmesh& sm, const world::Pge
       for (int k = 0; k < 4; ++k) {
         const uint8_t wb = v.bone_weights[size_t(k)];
         if (wb == 0u) continue;
-        const uint8_t bi = v.bone_indices[size_t(k)];
-        if (bi >= bone_count) return false;
+        const uint32_t bi = std::min<uint32_t>(v.bone_indices[size_t(k)], bone_count - 1u);
         const float w = float(wb) * kInv255;
         w_sum += w;
         const world::PgeoUnpackedBone& b = palette[bi];
@@ -147,8 +174,15 @@ bool skin_and_pack_direct(const world::AnimatedPgeoSubmesh& sm, const world::Pge
         ony += w * (nx * b.r[1] + ny * b.r[4] + nz * b.r[7]);
         onz += w * (nx * b.r[2] + ny * b.r[5] + nz * b.r[8]);
       }
-      if (w_sum <= 1e-4f) return false;
-      if (std::fabs(w_sum - 1.0f) > 0.02f) {
+      if (w_sum <= 1e-4f) {
+        const world::PgeoUnpackedBone& b = palette[std::min<uint32_t>(v.bone_indices[0], bone_count - 1u)];
+        ox = px * b.r[0] + py * b.r[3] + pz * b.r[6] + b.t[0];
+        oy = px * b.r[1] + py * b.r[4] + pz * b.r[7] + b.t[1];
+        oz = px * b.r[2] + py * b.r[5] + pz * b.r[8] + b.t[2];
+        onx = nx * b.r[0] + ny * b.r[3] + nz * b.r[6];
+        ony = nx * b.r[1] + ny * b.r[4] + nz * b.r[7];
+        onz = nx * b.r[2] + ny * b.r[5] + nz * b.r[8];
+      } else if (std::fabs(w_sum - 1.0f) > 0.02f) {
         const float inv_w = 1.0f / w_sum;
         ox *= inv_w, oy *= inv_w, oz *= inv_w;
       }
@@ -206,23 +240,45 @@ BatchScope::~BatchScope() {
   }
 }
 
-VkBuffer upload(const Showroom* owner, VmaAllocator allocator, const void* mesh_key,
+VkBuffer upload(const Showroom* owner, VmaAllocator allocator, uint64_t instance_id, uint32_t submesh_index,
                 const world::AnimatedPgeoSubmesh& sm, const void* skin_bones, uint16_t bone_count, uint32_t frame_slot,
                 float* out_bounds_radius, float out_bounds_center[3]) {
-  if (!owner || !allocator || !mesh_key || !skin_bones || bone_count == 0u || bone_count > 256u ||
-      sm.vertices.empty()) {
+  if (!owner || !allocator || instance_id == 0u || sm.vertices.empty()) {
+    g_skipped_unskinned.fetch_add(1u, std::memory_order_relaxed);
     return VK_NULL_HANDLE;
   }
-  (void)frame_slot;
-  const auto* bones = static_cast<const world::PgeoBone32*>(skin_bones);
-  const uint64_t bones_hash = hash_bones_palette(bones, uint32_t(bone_count));
-  const VkDeviceSize bytes = VkDeviceSize(sm.vertices.size()) * sizeof(WorldVertex);
-
+  const uint32_t drain_slot = frame_slot % kSlots;
   const bool in_batch = (tl_batch_owner == owner && tl_batch_state != nullptr);
   std::unique_lock<std::mutex> lock(g_mu, std::defer_lock);
   if (!in_batch) lock.lock();
   OwnerState& owner_state = in_batch ? *tl_batch_state : g_states[owner];
-  SkinnedMeshRing& ring = owner_state.rings[mesh_key];
+  if (owner_state.last_drained_slot != drain_slot) {
+    for (auto& old_sb : owner_state.retired[drain_slot]) {
+      if (old_sb.buffer != VK_NULL_HANDLE) vmaDestroyBuffer(allocator, old_sb.buffer, old_sb.allocation);
+    }
+    owner_state.retired[drain_slot].clear();
+    owner_state.last_drained_slot = drain_slot;
+  }
+
+  const SkinnedMeshKey key{instance_id, submesh_index};
+  SkinnedMeshRing& ring = owner_state.rings[key];
+  if (!skin_bones || bone_count == 0u || bone_count > kMaxSkinnedPgeoBones) {
+    // Hold last valid animated vertex buffer across brief (<=4 frame) cutscene transitions;
+    // never fall back to static T-pose mesh.
+    if (ring.has_any && ring.missing_hold_frames < 4u) {
+      ++ring.missing_hold_frames;
+      if (out_bounds_radius) *out_bounds_radius = ring.last_radius;
+      if (out_bounds_center) std::memcpy(out_bounds_center, ring.last_center, sizeof(ring.last_center));
+      return ring.slots[ring.last_slot].buffer;
+    }
+    g_skipped_unskinned.fetch_add(1u, std::memory_order_relaxed);
+    return VK_NULL_HANDLE;
+  }
+
+  ring.missing_hold_frames = 0u;
+  const auto* bones = static_cast<const world::PgeoBone32*>(skin_bones);
+  const uint64_t bones_hash = hash_bones_palette(bones, uint32_t(bone_count));
+  const VkDeviceSize bytes = VkDeviceSize(sm.vertices.size()) * sizeof(WorldVertex);
   if (ring.has_any && ring.last_bones_hash == bones_hash && ring.last_bone_count == bone_count &&
       ring.last_vert_count == sm.vertices.size()) {
     if (out_bounds_radius) *out_bounds_radius = ring.last_radius;
@@ -234,7 +290,7 @@ VkBuffer upload(const Showroom* owner, VmaAllocator allocator, const void* mesh_
   ring.write_cursor = (ring.write_cursor + 1u) % kSlots;
   SlotBuf& sb = ring.slots[slot];
   if (sb.cap < bytes) {
-    if (sb.buffer != VK_NULL_HANDLE) vmaDestroyBuffer(allocator, sb.buffer, sb.allocation);
+    if (sb.buffer != VK_NULL_HANDLE) owner_state.retired[drain_slot].push_back(sb);
     sb = {};
     if (!create_mapped_host_vb(allocator, bytes, sb)) return VK_NULL_HANDLE;
   }
@@ -258,12 +314,21 @@ VkBuffer upload(const Showroom* owner, VmaAllocator allocator, const void* mesh_
   return sb.buffer;
 }
 
+uint64_t skipped_unskinned_count() noexcept {
+  return g_skipped_unskinned.load(std::memory_order_relaxed);
+}
+
 void shutdown(const Showroom* owner, VmaAllocator allocator) {
   std::lock_guard<std::mutex> lock(g_mu);
   const auto oit = g_states.find(owner);
   if (oit == g_states.end()) return;
   for (auto& [_, ring] : oit->second.rings) {
     for (auto& sb : ring.slots) {
+      if (sb.buffer != VK_NULL_HANDLE && allocator) vmaDestroyBuffer(allocator, sb.buffer, sb.allocation);
+    }
+  }
+  for (auto& q : oit->second.retired) {
+    for (auto& sb : q) {
       if (sb.buffer != VK_NULL_HANDLE && allocator) vmaDestroyBuffer(allocator, sb.buffer, sb.allocation);
     }
   }

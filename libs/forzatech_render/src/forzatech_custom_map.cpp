@@ -277,8 +277,8 @@ void collect_blip_sprites(const CustomMapBlip& blip, uint32_t dim, const carview
     if (blip.color_rgba != 0u) {
       unpack_abgr(blip.color_rgba, r, g, b, a);
     } else if (blip.kind >= 1u) {
-      // Retail race rival purple (matching live Xenos [100, 3, 247] and ABGR 0xFFF90064u).
-      r = 100u, g = 0u, b = 249u, a = 250u;
+      // Retail Horizon Hot Pink ABGR 0xFF6400F9u (R=249, G=0, B=100; matches #F90064 on neutral cell (5,3)).
+      r = 249u, g = 0u, b = 100u, a = 255u;
     }
     r = xenos_pwl_srgb_u8_to_linear_u8(r);
     g = xenos_pwl_srgb_u8_to_linear_u8(g);

@@ -378,9 +378,9 @@ void reconcile_runtime_pgeos(const world::SpectatorCatalog& cat, const ShiftFram
                                  uint64_t(ao.bone_offset) + uint64_t(ao.bone_count) <= uint64_t(frame.anim_bone_count);
       const void* skin_bones = is_skinned_ao ? static_cast<const void*>(frame.anim_bones + ao.bone_offset) : nullptr;
       const uint16_t skin_bc = is_skinned_ao ? ao.bone_count : 0u;
-      const uint64_t vkey_base =
-          is_skinned_ao ? (0xCC00000000000000ull ^ (ao.instance_id << 8))
-                        : (0xCB00000000000000ull ^ ((cached_pgeo_meta(*obj).name_hash & 0xFFFFFFFFull) << 16));
+      // Share static geometry/texture GPU entries by `(obj, submesh_index)` for both rigid and
+      // skinned `.pgeo` assets; dynamic skinned VBs are keyed separately by `(instance_id, submesh)`.
+      const uint64_t vkey_base = 0xCB00000000000000ull ^ ((cached_pgeo_meta(*obj).name_hash & 0xFFFFFFFFull) << 16);
       emit_runtime_pgeo_quat(obj, ao.pos[0], ao.pos[1], ao.pos[2], ao.quat, sc, {235, 235, 235}, false, vkey_base,
                              frame.real_time_sec, out, filter_mg, exact_xf, affine_b, ao.instance_id, skin_bones,
                              skin_bc);

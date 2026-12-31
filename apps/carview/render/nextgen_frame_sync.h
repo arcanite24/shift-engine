@@ -39,6 +39,6 @@ void pack_nextgen_frame_uniforms(ShowroomFrame& f, const modern::NextGenGraphics
 void sync_nextgen_frame_uniforms(const void* owner_key, ShowroomFrame& f, const modern::NextGenGraphicsSettings& ng,
                                  bool indoor_showroom = false, float tunnel_blend = 0.0f,
                                  const double* world_origin_xz = nullptr, const float* world_transform = nullptr,
-                                 const drive::LampShaderVectors* lamps = nullptr);
+                                 const drive::LampShaderVectors* lamps = nullptr, float solar_elev_override = -2.0f);
 
 }  // namespace carview

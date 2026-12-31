@@ -79,8 +79,10 @@ void Ui4RttPass::drain_retired(uint32_t slot) {
 }
 
 void Ui4RttPass::shutdown() {
-  for (auto& t : targets_) destroy_target(t);
-  targets_.clear();
+  for (auto& g : groups_) {
+    for (auto& t : g.ring) destroy_target(t);
+  }
+  groups_.clear();
   for (auto& q : retired_) {
     for (auto& t : q) destroy_target(t);
     q.clear();
@@ -90,8 +92,15 @@ void Ui4RttPass::shutdown() {
 }
 
 const Ui4RttTarget* Ui4RttPass::find(uint32_t group_id) const {
-  for (const auto& t : targets_) {
-    if (t.group_id == group_id) return &t;
+  for (const auto& g : groups_) {
+    if (g.group_id == group_id) {
+      const Ui4RttTarget& active = g.ring[g.active_slot % kRingSlots];
+      if (active.color_image != VK_NULL_HANDLE) return &active;
+      for (const auto& t : g.ring) {
+        if (t.color_image != VK_NULL_HANDLE) return &t;
+      }
+      return nullptr;
+    }
   }
   return nullptr;
 }
@@ -102,45 +111,25 @@ Ui4RttTarget* Ui4RttPass::acquire(uint32_t group_id, uint32_t width, uint32_t he
     if (error) *error = "Ui4RttPass not initialized or zero extent";
     return nullptr;
   }
-  for (auto& t : targets_) {
-    if (t.group_id == group_id) {
-      if (t.width == width && t.height == height && t.color_image != VK_NULL_HANDLE) return &t;
-      if (t.color_image || t.color_view || t.stencil_image || t.stencil_view) {
-        retired_[retire_slot % kRetireSlots].push_back(t);
-        t.color_image = VK_NULL_HANDLE;
-        t.color_view = VK_NULL_HANDLE;
-        t.color_alloc = nullptr;
-        t.color_layout = VK_IMAGE_LAYOUT_UNDEFINED;
-        t.stencil_image = VK_NULL_HANDLE;
-        t.stencil_view = VK_NULL_HANDLE;
-        t.stencil_alloc = nullptr;
-        t.stencil_layout = VK_IMAGE_LAYOUT_UNDEFINED;
-      }
-      t.width = width;
-      t.height = height;
-      t.color_format = VK_FORMAT_R8G8B8A8_UNORM;
-      t.stencil_format = stencil_format_;
-      const VkImageUsageFlags cusage =
-          VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-      if (!alloc_image(device_, allocator_, width, height, t.color_format, cusage, VK_IMAGE_ASPECT_COLOR_BIT,
-                       t.color_image, t.color_view, t.color_alloc)) {
-        if (error) *error = "Ui4RttPass failed to resize color image";
-        return nullptr;
-      }
-      if (stencil_format_ != VK_FORMAT_UNDEFINED) {
-        if (!alloc_image(device_, allocator_, width, height, stencil_format_,
-                         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_STENCIL_BIT, t.stencil_image,
-                         t.stencil_view, t.stencil_alloc)) {
-          destroy_target(t);
-          if (error) *error = "Ui4RttPass failed to resize stencil image";
-          return nullptr;
-        }
-      }
-      return &t;
+  const uint32_t rs = retire_slot % kRingSlots;
+  RttGroup* grp = nullptr;
+  for (auto& g : groups_) {
+    if (g.group_id == group_id) {
+      grp = &g;
+      break;
     }
   }
-
-  Ui4RttTarget t{};
+  if (!grp) {
+    groups_.push_back(RttGroup{group_id, rs, {}});
+    grp = &groups_.back();
+  }
+  grp->active_slot = rs;
+  Ui4RttTarget& t = grp->ring[rs];
+  if (t.width == width && t.height == height && t.color_image != VK_NULL_HANDLE) return &t;
+  if (t.color_image || t.color_view || t.stencil_image || t.stencil_view) {
+    retired_[retire_slot % kRetireSlots].push_back(t);
+    t = {};
+  }
   t.group_id = group_id;
   t.width = width;
   t.height = height;
@@ -161,8 +150,7 @@ Ui4RttTarget* Ui4RttPass::acquire(uint32_t group_id, uint32_t width, uint32_t he
       return nullptr;
     }
   }
-  targets_.push_back(t);
-  return &targets_.back();
+  return &t;
 }
 
 void Ui4RttPass::begin_target(VkCommandBuffer cmd, Ui4RttTarget& target, bool clear_color) {

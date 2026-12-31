@@ -140,14 +140,18 @@ inline void add_waiter_locked(OwnerState& st, const std::string& name, uint64_t 
   vec.push_back(variant_key);
 }
 
-inline void request(const void* owner, const std::string& name, uint64_t variant_key, DecodeFn decode) {
+inline void request(const void* owner, const std::string& name, uint64_t variant_key, DecodeFn decode,
+                    bool high_priority = false) {
   if (!owner || name.empty() || !decode) return;
   auto st = get_or_create_owner(owner);
   {
     std::lock_guard<std::mutex> lock(st->mu);
     add_waiter_locked(*st, name, variant_key);
     if (!st->requested.insert(name).second) return;
-    st->pending.push_back({name, std::move(decode)});
+    if (high_priority)
+      st->pending.push_front({name, std::move(decode)});
+    else
+      st->pending.push_back({name, std::move(decode)});
     st->start_locked();
   }
   st->cv.notify_one();

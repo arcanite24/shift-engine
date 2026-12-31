@@ -102,6 +102,13 @@ class Ui4VkRenderer {
     uint64_t retire_frame = 0;
   };
 
+  struct PendingImageUpload {
+    GpuBuffer staging;
+    VkImage dst_image = VK_NULL_HANDLE;
+    uint32_t width = 0u;
+    uint32_t height = 0u;
+  };
+
   struct ComboDesc {
     uint32_t slots[3] = {UINT32_MAX, UINT32_MAX, UINT32_MAX};
     uint64_t last_use = 0;
@@ -114,6 +121,9 @@ class Ui4VkRenderer {
                              VkDeviceSize& out_vb_off, VkDeviceSize& out_ib_off);
   bool upload_image_immediate(uint32_t width, uint32_t height, std::span<const uint8_t> rgba, VkImage& out_img,
                               VkImageView& out_view, VmaAllocation_T*& out_alloc);
+  bool stage_image_upload_inband(uint32_t width, uint32_t height, std::span<const uint8_t> rgba, VkImage& out_img,
+                                 VkImageView& out_view, VmaAllocation_T*& out_alloc);
+  void flush_pending_uploads(VkCommandBuffer cmd, uint64_t frame_index);
   void update_slot_descriptor(uint32_t slot);
   VkDescriptorSet resolve_batch_descriptor(const std::array<uint32_t, 3>& slots, uint64_t frame_index);
   void record_batches_in_pass(VkCommandBuffer cmd, uint32_t frame_slot, uint32_t width, uint32_t height,
@@ -156,6 +166,7 @@ class Ui4VkRenderer {
   std::array<uint64_t, kFrameSlots> slot_frame_idx_{};
   std::deque<RetiredBuffer> retired_bufs_;
   std::deque<RetiredTexture> retired_texs_;
+  std::vector<PendingImageUpload> pending_uploads_;
 
   Ui4TexturePoolCore pool_core_{Ui4TexturePoolCore::kDefaultCapacity};
   std::vector<GpuTexture> gpu_textures_;

@@ -10,6 +10,7 @@
 #include "fh1data/inflate.h"
 #include "fh1data/worker_pool.h"
 #include "fh1data/xmem.h"
+#include "shift/vfs/io_arbiter.h"
 #include "shift/vfs/range_read_probe.h"
 #include "shift/vfs/vfs.h"
 
@@ -128,7 +129,12 @@ void ArchiveExtentCache::worker_loop(const VirtualFileSystem* vfs, std::string a
     const uint64_t chunk_off = begin + static_cast<uint64_t>(idx) * kChunkBytes;
     const size_t chunk_len = static_cast<size_t>(std::min<uint64_t>(kChunkBytes, end - chunk_off));
     auto buf = std::make_shared<std::vector<uint8_t>>();
-    if (!vfs->read_file_range(archive_vpath, chunk_off, chunk_len, *buf, nullptr) || buf->size() != chunk_len) {
+    bool read_ok = false;
+    {
+      StorageIoArbiter::ScopedReadSlot io_slot(IoPriority::kLow);
+      read_ok = vfs->read_file_range(archive_vpath, chunk_off, chunk_len, *buf, nullptr) && buf->size() == chunk_len;
+    }
+    if (!read_ok) {
       break;
     }
     {
@@ -340,55 +346,60 @@ size_t StreamingZipArchive::read_members_batched(std::span<const std::string_vie
   std::sort(to_fetch.begin(), to_fetch.end(), [](const ResolvedExtent& a, const ResolvedExtent& b) {
     return a.offset != b.offset ? (a.offset < b.offset) : (a.size < b.size);
   });
-  const auto windows = plan_coalesced_read_windows(to_fetch, max_window_bytes, 256u << 10, max_read_amplification);
+  const bool slow_io = StorageIoArbiter::instance().is_slow_storage();
+  const size_t eff_window = slow_io ? std::max<size_t>(max_window_bytes, 4u << 20) : max_window_bytes;
+  const size_t eff_gap = slow_io ? (512u << 10) : (256u << 10);
+  const auto windows = plan_coalesced_read_windows(to_fetch, eff_window, eff_gap, max_read_amplification);
 
   std::atomic<size_t> batch_ok{0u};
   auto* io_acc = RangeReadProbe::current_accumulator();
-#ifdef __ANDROID__
-  // Stream coalesced windows sequentially on queue-depth-1 mobile/SD storage to avoid seek
-  // thrashing, while fanning out LZX/inflate decompression across CPU cores per window.
-  std::vector<uint8_t> win_buf;
-  for (const auto& w : windows) {
-    if (!vfs_->read_file_range(archive_vpath_, w.offset, static_cast<size_t>(w.length), win_buf, nullptr) ||
-        win_buf.size() < w.length) {
-      continue;
+  if (slow_io) {
+    // Stream coalesced 4 MiB windows sequentially on queue-depth-1 mobile/SD storage to avoid seek
+    // thrashing, while fanning out LZX/inflate decompression across CPU cores per window.
+    std::vector<uint8_t> win_buf;
+    for (const auto& w : windows) {
+      bool ok_win = false;
+      {
+        StorageIoArbiter::ScopedReadSlot io_slot(IoPriority::kHigh);
+        ok_win = vfs_->read_file_range(archive_vpath_, w.offset, static_cast<size_t>(w.length), win_buf, nullptr) &&
+                 win_buf.size() >= w.length;
+      }
+      if (!ok_win) continue;
+      fh1::parallel_for(w.request_indices.size(), [&](size_t ri) {
+        const size_t idx = w.request_indices[ri];
+        const auto& item = items[idx];
+        if (!item.entry) return;
+        const uint64_t rel = item.payload_off - w.offset;
+        if (rel + item.entry->compressed_size > win_buf.size()) return;
+        const std::span<const uint8_t> comp(win_buf.data() + rel, static_cast<size_t>(item.entry->compressed_size));
+        if (decompress_zip_payload(*item.entry, comp, out_buffers[idx], nullptr)) {
+          out_ok[idx] = 1u;
+          batch_ok.fetch_add(1u, std::memory_order_relaxed);
+        }
+      });
     }
-    fh1::parallel_for(w.request_indices.size(), [&](size_t ri) {
-      const size_t idx = w.request_indices[ri];
-      const auto& item = items[idx];
-      if (!item.entry) return;
-      const uint64_t rel = item.payload_off - w.offset;
-      if (rel + item.entry->compressed_size > win_buf.size()) return;
-      const std::span<const uint8_t> comp(win_buf.data() + rel, static_cast<size_t>(item.entry->compressed_size));
-      if (decompress_zip_payload(*item.entry, comp, out_buffers[idx], nullptr)) {
-        out_ok[idx] = 1u;
-        batch_ok.fetch_add(1u, std::memory_order_relaxed);
+  } else {
+    fh1::parallel_for(windows.size(), [&, io_acc](size_t wi) {
+      RangeReadProbe probe(io_acc);
+      const auto& w = windows[wi];
+      std::vector<uint8_t> win_buf;
+      if (!vfs_->read_file_range(archive_vpath_, w.offset, static_cast<size_t>(w.length), win_buf, nullptr) ||
+          win_buf.size() < w.length) {
+        return;
+      }
+      for (size_t idx : w.request_indices) {
+        const auto& item = items[idx];
+        if (!item.entry) continue;
+        const uint64_t rel = item.payload_off - w.offset;
+        if (rel + item.entry->compressed_size > win_buf.size()) continue;
+        const std::span<const uint8_t> comp(win_buf.data() + rel, static_cast<size_t>(item.entry->compressed_size));
+        if (decompress_zip_payload(*item.entry, comp, out_buffers[idx], nullptr)) {
+          out_ok[idx] = 1u;
+          batch_ok.fetch_add(1u, std::memory_order_relaxed);
+        }
       }
     });
   }
-  (void)io_acc;
-#else
-  fh1::parallel_for(windows.size(), [&, io_acc](size_t wi) {
-    RangeReadProbe probe(io_acc);
-    const auto& w = windows[wi];
-    std::vector<uint8_t> win_buf;
-    if (!vfs_->read_file_range(archive_vpath_, w.offset, static_cast<size_t>(w.length), win_buf, nullptr) ||
-        win_buf.size() < w.length) {
-      return;
-    }
-    for (size_t idx : w.request_indices) {
-      const auto& item = items[idx];
-      if (!item.entry) continue;
-      const uint64_t rel = item.payload_off - w.offset;
-      if (rel + item.entry->compressed_size > win_buf.size()) continue;
-      const std::span<const uint8_t> comp(win_buf.data() + rel, static_cast<size_t>(item.entry->compressed_size));
-      if (decompress_zip_payload(*item.entry, comp, out_buffers[idx], nullptr)) {
-        out_ok[idx] = 1u;
-        batch_ok.fetch_add(1u, std::memory_order_relaxed);
-      }
-    }
-  });
-#endif
   return ok_count + batch_ok.load(std::memory_order_relaxed);
 }
 

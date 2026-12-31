@@ -38,7 +38,7 @@ std::shared_ptr<DirectoryMount> DirectoryMount::open(const fs::path& root, std::
   }
   auto m = std::make_shared<DirectoryMount>();
   m->root_ = root;
-  m->handle_pool_ = std::make_shared<PositionedFilePool>(16u);
+  m->handle_pool_ = std::make_shared<PositionedFilePool>(64u);
   return m;
 }
 
@@ -169,6 +169,18 @@ bool DirectoryMount::read_file(std::string_view normalized_rel, std::vector<uint
   if (!resolved.has_value()) {
     if (error) *error = "not found in directory mount: " + std::string(normalized_rel);
     return false;
+  }
+  if (handle_pool_) {
+    const auto reader = handle_pool_->get_or_open(*resolved, error);
+    if (!reader) return false;
+    const uint64_t sz = reader->file_size();
+    out.resize(static_cast<size_t>(sz));
+    if (sz == 0u) return true;
+    if (!reader->read_at(0u, out.data(), static_cast<size_t>(sz))) {
+      if (error) *error = "read failed: " + resolved->string();
+      return false;
+    }
+    return true;
   }
   std::ifstream f(*resolved, std::ios::binary | std::ios::ate);
   if (!f) {

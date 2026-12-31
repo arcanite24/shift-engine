@@ -501,6 +501,40 @@ void probe_xb1_sky_integral_and_sky_frag(ui4_test::HeadlessVk& vk, VkSampler smp
   chk(fails, z_ngt[2] > 0.002f && m_ngt > z_ngt[2] * 1.05f,
       "S2-Sky: Night emits TimeOfDay airglow + real MoonDir Mie halo");
   chk(fails, m_cub <= 6.05f, "S2-Sky: ApplyCubemapSettings clamps cubemap peak <= 6.0");
+
+  // FH1 retail DayNightPostProcess polarity (0.0=day, 1.0=night) + dark starry night radiance + negative control.
+  {
+    carview::detail::Xb1SkyIntegralParams noon_p{};
+    noon_p.tod_hours = 12.0f, noon_p.is_moon = false, noon_p.day_night_post = 0.0f, noon_p.sun_color_luma = 1.0f;
+    noon_p.has_retail_night_atmo = true;
+    noon_p.sun_dir[0] = 0.0f, noon_p.sun_dir[1] = 0.866f, noon_p.sun_dir[2] = 0.50f;
+    const auto noon_ev = carview::detail::eval_xb1_sky_ubo(noon_p);
+    chk(fails, noon_ev.night_weight < 0.001f && noon_ev.solar_gate > 0.99f && noon_ev.eff_sun_intensity > 1.0f,
+        "S2-Sky: FH1 Noon (day_night_post=0.0) keeps full Rayleigh sun intensity and zero night airglow");
+
+    carview::detail::Xb1SkyIntegralParams mid_p{};
+    mid_p.tod_hours = 0.0f, mid_p.is_moon = true, mid_p.day_night_post = 1.0f, mid_p.sun_color_luma = 0.045f;
+    mid_p.has_retail_night_atmo = true;
+    mid_p.sun_dir[0] = 0.25f, mid_p.sun_dir[1] = -0.35f, mid_p.sun_dir[2] = -0.90f;
+    mid_p.moon_dir[0] = 0.266f, mid_p.moon_dir[1] = 0.957f, mid_p.moon_dir[2] = -0.114f;
+    mid_p.night_atmo_bot[0] = 0.007f, mid_p.night_atmo_bot[1] = 0.010f, mid_p.night_atmo_bot[2] = 0.011f;
+    mid_p.night_atmo_top[0] = 0.003f, mid_p.night_atmo_top[1] = 0.005f, mid_p.night_atmo_top[2] = 0.009f;
+    mid_p.night_moon_color[0] = 0.020f, mid_p.night_moon_color[1] = 0.026f, mid_p.night_moon_color[2] = 0.045f;
+    const auto mid_ev = carview::detail::eval_xb1_sky_ubo(mid_p);
+    chk(fails,
+        mid_ev.night_weight > 0.99f && mid_ev.solar_gate == 0.0f && mid_ev.eff_sun_intensity == 0.0f &&
+            mid_ev.ubo.airglow_bot[2] <= 0.012f && mid_ev.ubo.moon_glow[2] <= 0.020f &&
+            mid_ev.ubo.cube_tweak[0] < 1e-4f && mid_ev.ubo.cloud_bot2_col[3] < 1e-4f,
+        "S2-Sky: FH1 Midnight (day_night_post=1.0, is_moon=true) zeroes sun/cube_tweak/bot2 and matches retail dark "
+        "night radiance");
+
+    // Negative control: inverted day_night_post=1.0 at noon must NOT pass daytime solar gate.
+    carview::detail::Xb1SkyIntegralParams bad_noon = noon_p;
+    bad_noon.day_night_post = 1.0f;
+    const auto bad_ev = carview::detail::eval_xb1_sky_ubo(bad_noon);
+    chk(fails, bad_ev.solar_gate < 0.01f && bad_ev.night_weight > 0.99f,
+        "S2-Sky NC: inverted day_night_post=1.0 at noon zeroes solar_gate as expected");
+  }
   std::printf(
       "[PASS][Slice 2 GPU] sky.frag+integral clearZen=(%.2f,%.2f,%.2f) storm3Zen=(%.2f,%.2f,%.2f) "
       "nightMax=%.3f cubeMax=%.2f\n",

@@ -30,14 +30,20 @@ struct BatchScope {
   bool locked_ = false;
 };
 
+// Maximum bone palette size per skinned `.pgeo` instance (cutscene/crowd rigs up to 512 bones).
+inline constexpr uint16_t kMaxSkinnedPgeoBones = 512u;
+
 // Skins `sm` with the packed 32-byte bone palette (`PgeoBone32[bone_count]`) into a
-// persistently-mapped triple-buffered dynamic `WorldVertex` buffer keyed by `(owner, mesh_key)`.
-// Skips CPU skinning + GPU write when the bone palette hash is unchanged since the last upload.
-// Returns the active `VkBuffer` handle directly (or `VK_NULL_HANDLE` on failure) and populates
-// tight object-space bounding sphere (`out_bounds_center[3]`, `out_bounds_radius`).
-VkBuffer upload(const Showroom* owner, VmaAllocator allocator, const void* mesh_key,
+// persistently-mapped ring-buffered dynamic `WorldVertex` buffer keyed by
+// `(owner, instance_id, submesh_index)`. Skips CPU skinning + GPU write when the bone
+// palette hash is unchanged since the last upload; holds the last valid pose briefly on
+// transient missing bones and never returns a static T-pose mesh.
+VkBuffer upload(const Showroom* owner, VmaAllocator allocator, uint64_t instance_id, uint32_t submesh_index,
                 const world::AnimatedPgeoSubmesh& sm, const void* skin_bones, uint16_t bone_count, uint32_t frame_slot,
                 float* out_bounds_radius = nullptr, float out_bounds_center[3] = nullptr);
+
+// Diagnostic count of skinned submeshes skipped due to missing/invalid bone palettes (zero silent T-pose).
+uint64_t skipped_unskinned_count() noexcept;
 
 // Releases all dynamic buffers owned by `owner` (called during Showroom::cleanup_all()).
 void shutdown(const Showroom* owner, VmaAllocator allocator);

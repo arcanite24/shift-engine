@@ -80,7 +80,7 @@ void prefetch_missing_fiz_batch(const shift::vfs::StreamingZipArchive& bin_zip, 
   for (const auto& s : miss_names) views.push_back(s);
   std::vector<std::vector<uint8_t>> bufs;
   std::vector<uint8_t> ok;
-  bin_zip.read_members_batched(views, bufs, ok);
+  bin_zip.read_members_batched(views, bufs, ok, 4u << 20, 2.5);
 
   std::vector<std::shared_ptr<const ft360::FizTile>> parsed(miss_ids.size());
   fh1::parallel_for(miss_ids.size(), [&](size_t i) {
@@ -114,7 +114,7 @@ void prefetch_missing_named_batch(const shift::vfs::StreamingZipArchive& bin_zip
   for (const auto& s : miss_names) views.push_back(s);
   std::vector<std::vector<uint8_t>> bufs;
   std::vector<uint8_t> ok;
-  bin_zip.read_members_batched(views, bufs, ok);
+  bin_zip.read_members_batched(views, bufs, ok, 4u << 20, 2.5);
 
   std::vector<std::shared_ptr<const EntryT>> parsed(miss_names.size());
   fh1::parallel_for(miss_names.size(), [&](size_t i) {

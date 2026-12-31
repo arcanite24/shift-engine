@@ -55,10 +55,10 @@ void eval_car_cockpit_material(inout CarSurface s, uint klass, uint flags, uint 
     s.emissive = mark * (0.30 * head_amt * gauge_night_atten);
     s.gloss = 0.25;
   } else if (!kAllowFullSpecial || klass == kInterior) {
-    bool is_fm4_headliner =
-        (frame.fog_params.w >= -0.5 && frame.fm3_sky_params.w > 1.5 && submat == 23u && draw.params.w > 0.001);
-    if (is_fm4_headliner) {
-      // Retail FM4 cockpit_headliner (Draw #412): flat linear CockpitHeadlinerColor (c81 = 0.04696), no diffuse map.
+    bool is_v16_headliner = (frame.fog_params.w >= -0.5 && submat == 23u && draw.params.w > 0.001);
+    if (is_v16_headliner) {
+      // Retail shaders_v16 cockpit_headliner (FH1 PS#343 / FM4 Draw #412): flat linear CockpitHeadlinerColor (0.04666),
+      // zero diffuse sampler (only s13 ShadowMaskSamp).
       s.base = vec3(draw.params.w);
     } else if ((flags & kFlagSlot1) != 0u) {
       s.base = t1.rgb * draw_tint.rgb;

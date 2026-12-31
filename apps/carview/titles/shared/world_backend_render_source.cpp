@@ -129,12 +129,18 @@ class WorldTextureCollector {
       add(b.spec_map_tex_id, b.spec_map_tex_hint, false, true);
       add(b.cubemap_tex_id, b.cubemap_tex_hint, !fm3_header_gamma, fm3_header_gamma);
     }
-    if (reqs.size() < 4u) return;
+    if (reqs.size() < 2u) return;
+    std::vector<std::pair<uint32_t, std::string_view>> batch_reqs;
+    batch_reqs.reserve(reqs.size());
+    for (const auto& rq : reqs) batch_reqs.emplace_back(rq.id, std::string_view(rq.hint));
+    std::vector<ft360::WorldTexture> raw_textures;
+    std::vector<uint8_t> raw_ok;
+    backend_.read_world_textures_batched(batch_reqs, raw_textures, raw_ok);
     std::vector<std::shared_ptr<WorldTextureData>> decoded(reqs.size());
     fh1::parallel_for(reqs.size(), [&](size_t i) {
+      if (i >= raw_ok.size() || !raw_ok[i] || raw_textures[i].blocks.levels.empty()) return;
       const auto& rq = reqs[i];
-      ft360::WorldTexture wtex;
-      if (!backend_.read_world_texture(rq.id, rq.hint, wtex, nullptr) || wtex.blocks.levels.empty()) return;
+      const ft360::WorldTexture& wtex = raw_textures[i];
       auto td = std::make_shared<WorldTextureData>();
       td->srgb = rq.use_header_gamma ? (wtex.format.gamma != 0) : rq.srgb;
       td->cutout_alpha = int8_t(-1);

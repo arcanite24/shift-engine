@@ -42,8 +42,10 @@ class Ui4RttPass {
   void shutdown();
 
   static constexpr uint32_t kRetireSlots = 9u;
+  static constexpr uint32_t kRingSlots = 4u;
 
-  // Acquires or resizes a pooled offscreen RGBA8 (+ stencil) RTT target.
+  // Acquires or resizes a ring-buffered offscreen RGBA8 (+ stencil) RTT target per frame slot
+  // to prevent cross-frame Write-After-Read hazards on multi-frame-in-flight GPUs.
   Ui4RttTarget* acquire(uint32_t group_id, uint32_t width, uint32_t height, std::string* error = nullptr,
                         uint32_t retire_slot = 0u);
   void drain_retired(uint32_t slot);
@@ -55,15 +57,21 @@ class Ui4RttPass {
   // Ends dynamic rendering and transitions color image cleanly into SHADER_READ_ONLY_OPTIMAL.
   void end_target(VkCommandBuffer cmd, Ui4RttTarget& target);
 
-  size_t target_count() const { return targets_.size(); }
+  size_t target_count() const { return groups_.size(); }
 
  private:
+  struct RttGroup {
+    uint32_t group_id = 0u;
+    uint32_t active_slot = 0u;
+    std::array<Ui4RttTarget, kRingSlots> ring{};
+  };
+
   void destroy_target(Ui4RttTarget& t);
 
   VkDevice device_ = VK_NULL_HANDLE;
   VmaAllocator_T* allocator_ = nullptr;
   VkFormat stencil_format_ = VK_FORMAT_UNDEFINED;
-  std::vector<Ui4RttTarget> targets_;
+  std::vector<RttGroup> groups_;
   std::array<std::vector<Ui4RttTarget>, kRetireSlots> retired_;
 };
 

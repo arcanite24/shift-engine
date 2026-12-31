@@ -574,35 +574,35 @@ void test_race_minimap_purple_rival_and_linear_upload_contract() {
     }
   }
   const carview::DrivingMinimapProjection proj(0.0, 0.0, 0.0, carview::kMinimapBaseRangeM);
-  const std::array<CustomMapBlip, 1> rival{{{0.0, 40.0, 0xFFF90064u, 1u, 0u, 0u, 0u}}};
+  const std::array<CustomMapBlip, 1> rival{{{0.0, 40.0, 0xFF6400F9u, 1u, 0u, 0u, 0u}}};
   std::vector<uint8_t> rgba(size_t(256u) * 256u * 4u, 0u);
   (void)render_custom_map_sprites_rgba(rgba, 256u, proj, atlas, rival, false, CustomMapTitle::kFh1);
   const auto p = proj.to_radar(proj.project(0.0, 40.0), 128.0f, 128.0f, 128.0f);
   const auto* px = &rgba[(size_t(std::clamp(int(std::lround(p[1])), 0, 255)) * 256u +
                           size_t(std::clamp(int(std::lround(p[0])), 0, 255))) *
                          4u];
-  // ABGR 0xFFF90064u (R=100, G=0, B=249) PWL-linearized -> low R (~33..45), G=0, high B (~235..245).
-  check(px[2] > 200u && px[0] > 15u && px[0] < 70u && px[1] < 10u && px[2] > px[0] * 3u,
-        "Race rival blip 0xFFF90064u renders PWL-linear retail purple (B >> R, not pink)");
+  // ABGR 0xFF6400F9u (R=249, G=0, B=100, Horizon Hot Pink #F90064) PWL-linearized -> high R (~235..245), G=0, low B.
+  check(px[0] > 200u && px[2] > 15u && px[2] < 70u && px[1] < 10u && px[0] > px[2] * 3u,
+        "Race rival blip 0xFF6400F9u renders PWL-linear Horizon Hot Pink (R >> B, not purple)");
 
-  // Fallback (color_rgba==0, kind==1) must also be linear purple, not pink.
+  // Fallback (color_rgba==0, kind==1) must also be linear Horizon Hot Pink, not purple.
   const std::array<CustomMapBlip, 1> rival_fb{{{0.0, 40.0, 0u, 1u, 0u, 0u, 0u}}};
   std::vector<uint8_t> fb_rgba(size_t(256u) * 256u * 4u, 0u);
   (void)render_custom_map_sprites_rgba(fb_rgba, 256u, proj, atlas, rival_fb, false, CustomMapTitle::kFh1);
   const auto* fb = &fb_rgba[(size_t(std::clamp(int(std::lround(p[1])), 0, 255)) * 256u +
                              size_t(std::clamp(int(std::lround(p[0])), 0, 255))) *
                             4u];
-  check(fb[2] > 200u && fb[0] < 70u && fb[1] < 10u,
-        "Race rival blip fallback renders PWL-linear retail purple (not pink)");
+  check(fb[0] > 200u && fb[2] < 70u && fb[1] < 10u,
+        "Race rival blip fallback renders PWL-linear Horizon Hot Pink (not purple)");
 
-  // Negative control: old swapped ARGB value 0xFF6400F9u renders pink (R >> B), failing purple check loudly.
-  const std::array<CustomMapBlip, 1> rival_nc{{{0.0, 40.0, 0xFF6400F9u, 1u, 0u, 0u, 0u}}};
+  // Negative control: old swapped ARGB value 0xFFF90064u renders purple (B >> R), failing Hot Pink check loudly.
+  const std::array<CustomMapBlip, 1> rival_nc{{{0.0, 40.0, 0xFFF90064u, 1u, 0u, 0u, 0u}}};
   std::vector<uint8_t> nc_rgba(size_t(256u) * 256u * 4u, 0u);
   (void)render_custom_map_sprites_rgba(nc_rgba, 256u, proj, atlas, rival_nc, false, CustomMapTitle::kFh1);
   const auto* nc = &nc_rgba[(size_t(std::clamp(int(std::lround(p[1])), 0, 255)) * 256u +
                              size_t(std::clamp(int(std::lround(p[0])), 0, 255))) *
                             4u];
-  check(nc[0] > nc[2] * 3u, "NC8: swapped ARGB 0xFF6400F9u produces pink (R >> B) instead of purple");
+  check(nc[2] > nc[0] * 3u, "NC8: swapped ARGB 0xFFF90064u produces purple (B >> R) instead of Hot Pink");
 
   // Contract: custom bridge uploads linear map with is_srgb=false, sRGB movie with is_srgb=true,
   // executor respects dynamic_textures_.is_srgb, and render_custom_map_rgba splits ahead race route.
@@ -658,8 +658,8 @@ void test_minimap_ai_and_traffic_dot_size_parity() {
     return count_lit_pixels_near(rgba, 256u, p[0], p[1], 18);
   };
   const int n0 = measure_kind(0u, 0xFF646260u);  // festival traffic (kind=0)
-  const int n1 = measure_kind(1u, 0xFFF90064u);  // AI rival (kind=1)
-  const int n2 = measure_kind(2u, 0xFFF90064u);  // AI opponent (kind=2)
+  const int n1 = measure_kind(1u, 0xFF6400F9u);  // AI rival (kind=1)
+  const int n2 = measure_kind(2u, 0xFF6400F9u);  // AI opponent (kind=2)
   check(n0 > 0 && n1 == n0 && n2 == n0,
         "AI rivals (kind=1,2) match traffic (kind=0) retail DynamicSize=45 pixel footprint");
 

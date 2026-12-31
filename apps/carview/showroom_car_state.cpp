@@ -721,7 +721,7 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
           d.anim_part = 12;
       }
       if (is_far_sub) {
-        if (klass != MaterialClass::kInterior && klass != MaterialClass::kGauge && klass != MaterialClass::kCaliper) {
+        if (klass != MaterialClass::kGauge && klass != MaterialClass::kCaliper) {
           far_draws_.push_back(d);
         }
       } else {
@@ -732,7 +732,7 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
     if (build_far && far_lod < 0) {
       for (size_t di = draws_before; di < draws_.size(); ++di) {
         const uint32_t kl = uint32_t(draws_[di].push.params[0] + 0.5f);
-        if (kl != 4u && kl != 5u && kl != 8u) far_draws_.push_back(draws_[di]);
+        if (kl != 5u && kl != 8u) far_draws_.push_back(draws_[di]);
       }
     }
     if (drawn) drawn_parts_.push_back(model.name + "/" + part.name);

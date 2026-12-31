@@ -166,8 +166,9 @@ void test_r2_3_cockpit_particles_and_backfire() {
   expect(std::fabs(other_submat - 30.0f) > 0.5f, "NC-R2-3-1: non-black_glass opaque material is not submat 30");
 
   const std::string draw_src = read_repo_file("apps/carview/showroom_draw.cpp");
-  expect(draw_src.find("uint32_t(d.push.params[2] + 0.5f) == 30u") != std::string::npos,
-         "showroom_draw enables two_sided_cp for black_glass (submat 30) in cockpit camera");
+  expect(draw_src.find("const bool two_sided_trim = opaque != glass && cockpit_camera_active_ && d_sm == 30u;") !=
+             std::string::npos,
+         "showroom_draw enables two_sided_trim for black_glass (submat 30) in cockpit camera");
 
   // 2. Particle reconcile: expired vs malformed rejection separation + composite lookup + unresolved names.
   world::ParticleLibrary lib;

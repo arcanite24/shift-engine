@@ -32,7 +32,9 @@ class PositionedFileReader {
   bool read_at(uint64_t offset, void* dst, size_t len) const;
 
  private:
+  struct BlockCache;
   bool handle_valid() const;
+  bool read_at_raw(uint64_t offset, void* dst, size_t len) const;
 
 #if defined(_WIN32)
   void* win_handle_ = nullptr;
@@ -40,6 +42,7 @@ class PositionedFileReader {
   int fd_ = -1;
 #endif
   uint64_t file_size_ = 0;
+  mutable std::shared_ptr<BlockCache> block_cache_;
 };
 
 // Bounded LRU pool of open PositionedFileReader handles for DirectoryMount::read_file_range.

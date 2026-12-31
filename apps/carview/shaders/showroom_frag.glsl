@@ -17,13 +17,14 @@ void main() {
 #endif
   const bool kIsInstPass = (kCarPassMode == 1);
   const bool kIsPlayerDrive = (kCarPassMode == 5);
+  const bool kIsCockpitInt = (kCarPassMode == 7);
   const bool kIsGlassAdd = (kCarPassMode == 3);
   const bool kIsGlassBlend = (kCarPassMode == 4);
   const bool kAllowOpaqueMats = (kCarPassMode == 0 || kCarPassMode == 1 || kCarPassMode == 5 || kCarPassMode == 6);
   const bool kAllowFullSpecial = (kCarPassMode == 0 || kCarPassMode == 6);
   vec3 stripe_rgb = frame.stripe.rgb;
   uint submat = uint(max(draw.params.z, 0.0) + 0.5);
-  if (kIsInstPass || (!kIsPlayerDrive && (flags & kFlagInstanced) != 0u)) {
+  if (kIsInstPass || (!kIsPlayerDrive && !kIsCockpitInt && (flags & kFlagInstanced) != 0u)) {
     stripe_rgb = car_instances[v_instance].stripe.rgb;
     uint ch = ((flags >> 14u) & 31u) | (((flags & kFlagLampEmissive) != 0u) ? 32u : 0u);
     flags &= ~kFlagLampEmissive;
@@ -35,7 +36,7 @@ void main() {
       }
     }
   }
-  vec4 t0 = (kIsGlassAdd || (flags & kFlagNoSlot0) != 0u) ? vec4(1.0, 1.0, 1.0, 0.0) : texture(slot0, v_uv0);
+  vec4 t0 = (kIsGlassAdd || kIsCockpitInt || (flags & kFlagNoSlot0) != 0u) ? vec4(1.0, 1.0, 1.0, 0.0) : texture(slot0, v_uv0);
   vec4 t1 = vec4(1.0);
   float cf_scale = (submat == 25u) ? 1.0 : 1.5;
   highp vec2 cf_uv_tex = ((flags & kFlagNormalUv1) != 0u ? v_uv1 : v_uv0) * cf_scale;
@@ -65,11 +66,13 @@ void main() {
   vec3 B_frame = vec3(0.0, 0.0, 1.0);
   bool need_tb_nm = (flags & kFlagNormalMap) != 0u && !(kMobileFast && kIsInstPass);
   if (!(kMobileFast && kIsInstPass) &&
-      ((kAllowOpaqueMats &&
-        (need_tb_nm ||
-         (klass == kPaint && ((!kMobileFast && kEnableCarDetail) || (!kIsInstPass && (flags & kFlagCarbonTex) != 0u))) ||
-         klass == kCarbon || (klass == kRim && (submat == 3u || submat == 13u)))) ||
-       (kCarNextGen && (kIsGlassBlend || kCarPassMode == 0) && klass == kGlass && submat == 20u))) {
+      (kIsCockpitInt
+           ? need_tb_nm
+           : ((kAllowOpaqueMats &&
+               (need_tb_nm ||
+                (klass == kPaint && ((!kMobileFast && kEnableCarDetail) || (!kIsInstPass && (flags & kFlagCarbonTex) != 0u))) ||
+                klass == kCarbon || (klass == kRim && (submat == 3u || submat == 13u)))) ||
+              (kCarNextGen && (kIsGlassBlend || kCarPassMode == 0) && klass == kGlass && submat == 20u)))) {
     vec3 up_ref = abs(s.n.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
     vec3 T_fb = safe_unit(cross(up_ref, s.n), vec3(1.0, 0.0, 0.0));
     vec3 B_fb = cross(s.n, T_fb);
@@ -81,10 +84,10 @@ void main() {
       B_frame = B_fb;
     }
   }
-  if (kAllowOpaqueMats && !kEnvProbe && need_tb_nm) {
-    highp vec2 nm_uv = (klass == kCarbon) ? cf_uv_tex : ((flags & kFlagNormalUv1) != 0u ? v_uv1 : v_uv0);
+  if ((kAllowOpaqueMats || kIsCockpitInt) && !kEnvProbe && need_tb_nm) {
+    highp vec2 nm_uv = (!kIsCockpitInt && klass == kCarbon) ? cf_uv_tex : ((flags & kFlagNormalUv1) != 0u ? v_uv1 : v_uv0);
     vec2 nm_xy = texture(normal_map, nm_uv).xy * 2.0 - 1.0;
-    float nm_strength = (klass == kInterior) ? clamp(draw_tint.w, 0.35, 4.0) : (klass == kTyre ? 1.15 : 1.0);
+    float nm_strength = (kIsCockpitInt || klass == kInterior) ? clamp(draw_tint.w, 0.35, 4.0) : (klass == kTyre ? 1.15 : 1.0);
     nm_xy *= nm_strength;
     float nz = sqrt(max(1.0 - dot(nm_xy, nm_xy), 0.04));
     s.n = normalize(T_frame * nm_xy.x + B_frame * nm_xy.y + s.n * nz);
@@ -121,8 +124,8 @@ void main() {
 #endif
   } else if (kAllowOpaqueMats && klass == kLamp) {
     eval_car_lamp_material(s, flags, submat, draw_tint, t0, t1, has_voxel_dmg_frag, kIsInstPass);
-  } else if (kAllowOpaqueMats && (klass == kInterior || (kAllowFullSpecial && klass == kGauge))) {
-    eval_car_cockpit_material(s, klass, flags, submat, draw_tint, t0, t1, kAllowFullSpecial);
+  } else if (kIsCockpitInt || (kAllowOpaqueMats && (klass == kInterior || (kAllowFullSpecial && klass == kGauge)))) {
+    eval_car_cockpit_material(s, kIsCockpitInt ? kInterior : klass, flags, submat, draw_tint, t0, t1, kAllowFullSpecial);
   } else if (kAllowOpaqueMats && klass == kTyre) {
     eval_car_tyre_material(s, flags, t1, kIsInstPass, kIsPlayerDrive);
   } else if ((kAllowOpaqueMats || kIsGlassBlend) && klass == kRim) {
@@ -159,9 +162,11 @@ void main() {
   }
 
   float occlusion = mix(0.35, 1.0, v_prt_sh.x);
-  bool in_cockpit_interior = (frame.shadow_bias.y > 0.5) && ((flags & kFlagInstanced) == 0u) &&
-                             (klass == kInterior || klass == kGauge || (klass == kCarbon && submat == 25u) ||
-                              (klass == kChrome && submat == 24u));
+  bool in_cockpit_interior = kIsCockpitInt
+                                 ? (frame.shadow_bias.y > 0.5)
+                                 : ((frame.shadow_bias.y > 0.5) && ((flags & kFlagInstanced) == 0u) &&
+                                    (klass == kInterior || klass == kGauge || (klass == kCarbon && submat == 25u) ||
+                                     (klass == kChrome && submat == 24u)));
   vec3 key = safe_unit(frame.key_light.xyz, vec3(0.0, 1.0, 0.0));
   vec3 h = safe_half_vec(view, key);
   float nh = clamp(dot(s.n, h), 0.0, 1.0);
@@ -226,9 +231,10 @@ void main() {
         hemi_col = mix(hemi_col, min(sh_amb, vec3(4.0)), frame.track_lightmap_params.w);
       }
     }
-    if (in_cockpit_interior || klass == kInterior || klass == kGauge || (klass == kChrome && submat == 24u)) {
-      diffuse_light = eval_car_cockpit_diffuse_light(klass, submat, in_cockpit_interior, sun_col, sky_col, gnd_col,
-                                                     hemi_col, ndl, lit, sh_t, car_ibl_amb, car_night_w, v_prt_sh.x);
+    if (kIsCockpitInt || in_cockpit_interior || klass == kInterior || klass == kGauge || (klass == kChrome && submat == 24u)) {
+      diffuse_light = eval_car_cockpit_diffuse_light(kIsCockpitInt ? kInterior : klass, submat, in_cockpit_interior,
+                                                     sun_col, sky_col, gnd_col, hemi_col, ndl, lit, sh_t, car_ibl_amb,
+                                                     car_night_w, v_prt_sh.x);
     } else if (klass == kPaint) {
       if (car_is_fm3 || car_is_fm4) {
         // FM3 body/p0 & FM4 Hockenheim Dusk Draw #388: direct sun c42 * max(lit, c88) without FH1 smoothstep gate.
@@ -348,9 +354,10 @@ void main() {
       }
     }
     mediump vec3 reflection = (env_gain > 0.01) ? (std_env * frame.reflect_tint.rgb * refl_occ * env_gain) : vec3(0.0);
-    if (klass == kInterior || klass == kGauge) {
-      vec3 cp_spec = eval_car_cockpit_specular(klass, submat, in_cockpit_interior, n_geom, s.r, view, key, direct_col, dyn_spec_std, lit, geom_spec_var_raw);
-      vec3 cp_em = (klass == kGauge && submat == 16u && !(frame.fog_params.w < -0.5)) ? (s.emissive * mix(0.95, 1.0, lit)) : s.emissive;
+    if (kIsCockpitInt || klass == kInterior || klass == kGauge) {
+      vec3 cp_spec = eval_car_cockpit_specular(kIsCockpitInt ? kInterior : klass, submat, in_cockpit_interior, n_geom,
+                                               s.r, view, key, direct_col, dyn_spec_std, lit, geom_spec_var_raw);
+      vec3 cp_em = (!kIsCockpitInt && klass == kGauge && submat == 16u && !(frame.fog_params.w < -0.5)) ? (s.emissive * mix(0.95, 1.0, lit)) : s.emissive;
       vec3 cp_lit = s.base * (1.0 - s.metal) * s.diffuse_scale * diffuse_light + cp_spec;
       colour = is_cp_refl ? (mix(cp_lit, reflection, fresnel) + cp_em) : (cp_lit + specular_colour * reflection + cp_em);
     } else {
@@ -391,7 +398,7 @@ void main() {
 #endif
   }
   // FH2 XB1 spatial car-body lamp RadiosityMap bounce (replaces fake kLamp * 0.15 self-brighten):
-  if (kCarNextGen && frame.nextgen_flags.y >= 1.5 && (klass == kPaint || klass == kOpaque || klass == kCarbon)) {
+  if (kCarNextGen && !kIsCockpitInt && frame.nextgen_flags.y >= 1.5 && (klass == kPaint || klass == kOpaque || klass == kCarbon)) {
     colour = apply_car_xb1_lamp_radiosity(colour, s, n_geom, flags, kIsInstPass, kIsPlayerDrive);
   }
   colour *= frame.options.x;

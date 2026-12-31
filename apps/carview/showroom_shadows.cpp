@@ -580,7 +580,7 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
     if (!fm3_cars_only && !hub_room_active_)
       world_draw_grid::query_shadow_cascade(this, world_generation_, world_draws_, clip, allow_middist, allow_uberlod,
                                             shadow_cands);
-    const bool touch_lru = (world_frame_ & 7ull) == 0ull;
+    const bool touch_lru = (world_frame_ & 7ull) == 2ull;
     shadow_perf::OpaqueShadowPcCache op_pc{};
     for (uint32_t di : shadow_cands) {
       const auto& d = world_draws_[di];

@@ -512,7 +512,7 @@ void test_session_post_vignette_and_desaturate_guard() {
 
   CHECK(ps.desaturate >= 0.82f && ps.desaturate <= 1.15f);
   CHECK(ps.vig_top_opacity > 0.9f);
-  CHECK(near_f(ps.vig_bot_opacity, 0.65f));
+  CHECK(near_f(ps.vig_bot_opacity, 1.0f));
   CHECK(ps.auto_exposure);
   CHECK(near_f(ps.adapt_alpha * (2.0f - ps.adapt_alpha), 0.05f));
 

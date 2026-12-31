@@ -189,9 +189,12 @@ StreamVisualLimits compute_stream_visual_limits(const StreamingPolicy& policy, b
 
 StreamingTier resolve_streaming_tier(uint64_t host_ram_mb, const char* env_override) {
   StreamingTier tier = StreamingTier::kStandard;
-#if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__)
   (void)host_ram_mb;
   tier = StreamingTier::kConstrained;
+#elif defined(__ANDROID__)
+  // Scale Android streaming tier by actual device RAM (flagship 12-16 GB devices vs 6-8 GB).
+  tier = (host_ram_mb >= 11264ull) ? StreamingTier::kStandard : StreamingTier::kConstrained;
 #else
   if (host_ram_mb <= 10240ull) {
     tier = StreamingTier::kConstrained;
@@ -221,7 +224,8 @@ StreamingPolicy build_streaming_policy(uint64_t host_ram_mb, const char* tier_en
   StreamingPolicy p = streaming_policy_for_tier(tier, host_ram_mb);
 #ifdef __ANDROID__
   // Android's Scudo allocator caps primary size classes (e.g. 64 KiB) at 256 MiB mapped;
-  // keep CPU streaming caches compact (~192 MiB total) so extended open-world drives never hit Scudo OOM.
+  // keep per-cache CPU budgets Scudo-safe while enabling 128-256 MiB extent warming so slow
+  // microSD / FUSE storage avoids repeated random reads during extended open-world drives.
   if (tier == StreamingTier::kConstrained) {
     p.rmb_cache_entries = 768u;
     p.rmb_cache_bytes = 64ull << 20;
@@ -230,6 +234,18 @@ StreamingPolicy build_streaming_policy(uint64_t host_ram_mb, const char* tier_en
     p.fiz_cache_entries = 384u;
     p.batch_cache_bytes = 64ull << 20;
     p.render_cache_bytes = 64ull << 20;
+    p.allow_extent_warming = true;
+    p.extent_cache_budget_bytes = (host_ram_mb >= 7168ull) ? (128ull << 20) : (64ull << 20);
+  } else {
+    p.rmb_cache_entries = 1536u;
+    p.rmb_cache_bytes = 128ull << 20;
+    p.pvsz_cache_entries = 768u;
+    p.pgeo_cache_entries = 1024u;
+    p.fiz_cache_entries = 768u;
+    p.batch_cache_bytes = 128ull << 20;
+    p.render_cache_bytes = 128ull << 20;
+    p.allow_extent_warming = true;
+    p.extent_cache_budget_bytes = (host_ram_mb >= 14336ull) ? (256ull << 20) : (192ull << 20);
   }
 #endif
   if (extent_warm_env && *extent_warm_env) {

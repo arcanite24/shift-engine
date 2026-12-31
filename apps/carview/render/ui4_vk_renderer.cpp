@@ -99,6 +99,8 @@ bool Ui4VkRenderer::init(VkDevice device, VkPhysicalDevice phys, VmaAllocator_T*
     combo_descs_[i] = ComboDesc{};
     combo_descs_[i].set = sets[max_slots + i];
   }
+  for (auto& pu : pending_uploads_) destroy_buffer(pu.staging);
+  pending_uploads_.clear();
   vb_used_.fill(0u);
   ib_used_.fill(0u);
   slot_frame_idx_.fill(UINT64_MAX);
@@ -147,6 +149,8 @@ void Ui4VkRenderer::shutdown() {
   }
   gpu_textures_.clear();
   combo_descs_.clear();
+  for (auto& pu : pending_uploads_) destroy_buffer(pu.staging);
+  pending_uploads_.clear();
   vb_used_.fill(0u);
   ib_used_.fill(0u);
   slot_frame_idx_.fill(UINT64_MAX);
@@ -188,6 +192,7 @@ void Ui4VkRenderer::shutdown() {
 
 void Ui4VkRenderer::begin_frame(uint64_t frame_index) {
   if (!initialized_) return;
+  rtt_.drain_retired(static_cast<uint32_t>(frame_index % kFrameSlots));
   backdrop_blur_.begin_frame(frame_index);
   std::vector<uint32_t> reclaimed;
   pool_core_.begin_frame(frame_index, &reclaimed);
@@ -323,6 +328,75 @@ bool Ui4VkRenderer::upload_image_immediate(uint32_t width, uint32_t height, std:
   return true;
 }
 
+bool Ui4VkRenderer::stage_image_upload_inband(uint32_t width, uint32_t height, std::span<const uint8_t> rgba,
+                                              VkImage& out_img, VkImageView& out_view, VmaAllocation_T*& out_alloc) {
+  const size_t bytes = size_t(width) * size_t(height) * 4u;
+  if (width == 0u || height == 0u || rgba.size() < bytes) return false;
+  VkBufferCreateInfo sbci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+  sbci.size = bytes;
+  sbci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+  VmaAllocationCreateInfo saci{};
+  saci.usage = VMA_MEMORY_USAGE_AUTO;
+  saci.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+  GpuBuffer stage{};
+  VmaAllocationInfo sinfo{};
+  if (vmaCreateBuffer(allocator_, &sbci, &saci, &stage.buffer, &stage.alloc, &sinfo) != VK_SUCCESS) return false;
+  stage.mapped = sinfo.pMappedData;
+  stage.capacity = bytes;
+  std::memcpy(stage.mapped, rgba.data(), bytes);
+  vmaFlushAllocation(allocator_, stage.alloc, 0u, bytes);
+
+  VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+  ici.imageType = VK_IMAGE_TYPE_2D;
+  ici.format = VK_FORMAT_R8G8B8A8_UNORM;
+  ici.extent = {width, height, 1u};
+  ici.mipLevels = 1u;
+  ici.arrayLayers = 1u;
+  ici.samples = VK_SAMPLE_COUNT_1_BIT;
+  ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+  ici.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+  ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  VmaAllocationCreateInfo iaci{};
+  iaci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+  if (vmaCreateImage(allocator_, &ici, &iaci, &out_img, &out_alloc, nullptr) != VK_SUCCESS) {
+    destroy_buffer(stage);
+    return false;
+  }
+  VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+  vci.image = out_img;
+  vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+  vci.format = VK_FORMAT_R8G8B8A8_UNORM;
+  vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u};
+  if (vkCreateImageView(device_, &vci, nullptr, &out_view) != VK_SUCCESS) {
+    vmaDestroyImage(allocator_, out_img, out_alloc);
+    out_img = VK_NULL_HANDLE;
+    out_alloc = nullptr;
+    destroy_buffer(stage);
+    return false;
+  }
+  pending_uploads_.push_back({stage, out_img, width, height});
+  return true;
+}
+
+void Ui4VkRenderer::flush_pending_uploads(VkCommandBuffer cmd, uint64_t frame_index) {
+  if (pending_uploads_.empty()) return;
+  for (auto& pu : pending_uploads_) {
+    image_barrier(cmd, pu.dst_image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+                  VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    VkBufferImageCopy reg{};
+    reg.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, 0u, 1u};
+    reg.imageExtent = {pu.width, pu.height, 1u};
+    vkCmdCopyBufferToImage(cmd, pu.staging.buffer, pu.dst_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u, &reg);
+    image_barrier(cmd, pu.dst_image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT,
+                  VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                  VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    retired_bufs_.push_back({pu.staging, frame_index + kFrameSlots});
+  }
+  pending_uploads_.clear();
+}
+
 uint32_t Ui4VkRenderer::upload_texture(std::string_view key, uint32_t width, uint32_t height,
                                        std::span<const uint8_t> rgba, uint64_t frame_index) {
   if (!initialized_) return 0u;
@@ -337,7 +411,7 @@ uint32_t Ui4VkRenderer::upload_texture(std::string_view key, uint32_t width, uin
     gt.view = VK_NULL_HANDLE;
     gt.alloc = nullptr;
   }
-  if (!upload_image_immediate(width, height, rgba, gt.image, gt.view, gt.alloc)) {
+  if (!stage_image_upload_inband(width, height, rgba, gt.image, gt.view, gt.alloc)) {
     pool_core_.release(key, frame_index);
     return 0u;
   }
@@ -531,6 +605,7 @@ bool Ui4VkRenderer::record_pass(VkCommandBuffer cmd, VkImage color_image, VkImag
                                 const CompiledUi4Frame& frame, bool clear_color) {
   if (!initialized_ || frame.vertices.empty() || frame.indices.empty() || frame.batches.empty()) return false;
   if (!ensure_stencil_attachment(width, height, frame_index)) return false;
+  flush_pending_uploads(cmd, frame_index);
 
   const uint32_t fslot = static_cast<uint32_t>(frame_index % kFrameSlots);
   VkDeviceSize vb_off = 0u, ib_off = 0u;
@@ -551,7 +626,7 @@ bool Ui4VkRenderer::record_pass(VkCommandBuffer cmd, VkImage color_image, VkImag
       }
       const uint32_t rw = frame.batches[i].scissor.width > 0u ? frame.batches[i].scissor.width : width;
       const uint32_t rh = frame.batches[i].scissor.height > 0u ? frame.batches[i].scissor.height : height;
-      if (Ui4RttTarget* rtt_t = rtt_.acquire(frame.batches[i].rtt_group_id, rw, rh, nullptr)) {
+      if (Ui4RttTarget* rtt_t = rtt_.acquire(frame.batches[i].rtt_group_id, rw, rh, nullptr, fslot)) {
         rtt_.begin_target(cmd, *rtt_t, /*clear_color=*/true);
         record_batches_in_pass(cmd, fslot, rw, rh, frame_index, frame, vb_off, ib_off, i + 1u, end, false);
         rtt_.end_target(cmd, *rtt_t);
@@ -613,10 +688,11 @@ bool Ui4VkRenderer::record_pass(VkCommandBuffer cmd, VkImage color_image, VkImag
 Ui4RttTarget* Ui4VkRenderer::record_rtt_pass(VkCommandBuffer cmd, uint32_t group_id, uint32_t width, uint32_t height,
                                              uint64_t frame_index, const CompiledUi4Frame& frame, std::string* error) {
   if (!initialized_ || frame.vertices.empty() || frame.indices.empty()) return nullptr;
-  Ui4RttTarget* target = rtt_.acquire(group_id, width, height, error);
+  flush_pending_uploads(cmd, frame_index);
+  const uint32_t fslot = static_cast<uint32_t>(frame_index % kFrameSlots);
+  Ui4RttTarget* target = rtt_.acquire(group_id, width, height, error, fslot);
   if (!target) return nullptr;
 
-  const uint32_t fslot = static_cast<uint32_t>(frame_index % kFrameSlots);
   VkDeviceSize vb_off = 0u, ib_off = 0u;
   if (!append_frame_geometry(fslot, frame_index, frame, vb_off, ib_off)) return nullptr;
 

@@ -116,32 +116,40 @@ std::shared_ptr<const BundleMap> get_or_load(const shift::vfs::StreamingZipArchi
   }
 
   const auto names = zip.list_members_with_suffix(".bundle");
-  auto out = std::make_shared<BundleMap>();
-  if (!names.empty()) {
-    std::mutex map_mu;
-    fh1::parallel_for(names.size(), [&](size_t i) {
-      thread_local std::vector<uint8_t> bytes;
-      thread_local std::vector<fh1::BundleEntry> entries;
-      if (!zip.read_member(names[i], bytes, nullptr)) return;
-      entries.clear();
-      if (!fh1::parse_bundle(bytes, entries, nullptr)) return;
-      std::lock_guard<std::mutex> lk(map_mu);
-      for (const auto& e : entries) {
-        if (out->by_record.find(e.record) != out->by_record.end()) continue;
-        StoredBundleTex st{};
-        st.width = e.width;
-        st.height = e.height;
-        st.levels = e.levels;
-        st.format_word = e.format_word;
-        st.payload.assign(e.payload.begin(), e.payload.end());
-        out->by_record.emplace(e.record, std::move(st));
-      }
-    });
-  }
   const auto stx_names = zip.list_members_with_suffix(".stx.bin");
-  for (const auto& sname : stx_names) {
-    std::vector<uint8_t> bytes;
-    if (zip.read_member(sname, bytes, nullptr)) append_stx_entries(bytes, *out);
+  auto out = std::make_shared<BundleMap>();
+  std::vector<std::string_view> all_views;
+  all_views.reserve(names.size() + stx_names.size());
+  for (const auto& n : names) all_views.push_back(n);
+  for (const auto& s : stx_names) all_views.push_back(s);
+  if (!all_views.empty()) {
+    std::vector<std::vector<uint8_t>> bufs;
+    std::vector<uint8_t> ok;
+    (void)zip.read_members_batched(all_views, bufs, ok, /*max_window_bytes=*/4u << 20, /*max_read_amplification=*/2.5);
+    std::mutex map_mu;
+    if (!names.empty()) {
+      fh1::parallel_for(names.size(), [&](size_t i) {
+        if (!ok[i] || bufs[i].empty()) return;
+        thread_local std::vector<fh1::BundleEntry> entries;
+        entries.clear();
+        if (!fh1::parse_bundle(bufs[i], entries, nullptr)) return;
+        std::lock_guard<std::mutex> lk(map_mu);
+        for (const auto& e : entries) {
+          if (out->by_record.find(e.record) != out->by_record.end()) continue;
+          StoredBundleTex st{};
+          st.width = e.width;
+          st.height = e.height;
+          st.levels = e.levels;
+          st.format_word = e.format_word;
+          st.payload.assign(e.payload.begin(), e.payload.end());
+          out->by_record.emplace(e.record, std::move(st));
+        }
+      });
+    }
+    for (size_t j = 0u; j < stx_names.size(); ++j) {
+      const size_t bi = names.size() + j;
+      if (ok[bi] && !bufs[bi].empty()) append_stx_entries(bufs[bi], *out);
+    }
   }
 
   std::lock_guard<std::mutex> lk(cache().mu);

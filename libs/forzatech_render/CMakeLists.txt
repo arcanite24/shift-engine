@@ -88,6 +88,7 @@ add_library(shift_forzatech_render SHARED
   "${_cv}/showroom_car_material.cpp"
   "${_cv}/showroom_car_state.cpp"
   "${_cv}/showroom_pipelines.cpp"
+  "${_cv}/render/showroom_precompile.cpp"
   "${_cv}/showroom_upload.cpp"
   "${_cv}/showroom_draw.cpp"
   "${_cv}/showroom_shadows.cpp"

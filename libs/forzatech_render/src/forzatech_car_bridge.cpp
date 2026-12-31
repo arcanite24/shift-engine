@@ -19,6 +19,7 @@
 #include "render/showroom_driver_variants.h"
 #include "shift/catalog/racing_catalog.h"
 #include "shift/core/string_utils.h"
+#include "world/streaming_policy.h"
 
 namespace {
 
@@ -44,9 +45,18 @@ bool map_gauge_format(uint32_t fmt, cars::bake::TextureFormat& out) {
 }
 
 #ifdef __ANDROID__
-constexpr size_t kMaxCachedCarAssetKeys = 10u;
-constexpr size_t kMaxCachedSlodCarKeys = 5u;
-constexpr size_t kRetainCarAssetKeysOnWorldSwitch = 4u;
+size_t resolve_android_max_car_keys() {
+  const uint64_t ram_mb = world::detect_streaming_policy().host_ram_mb;
+  return (ram_mb >= 11264ull) ? 24u : ((ram_mb >= 7168ull) ? 16u : 10u);
+}
+size_t resolve_android_max_slod_keys() {
+  const uint64_t ram_mb = world::detect_streaming_policy().host_ram_mb;
+  return (ram_mb >= 11264ull) ? 12u : ((ram_mb >= 7168ull) ? 8u : 5u);
+}
+size_t resolve_android_retain_car_keys() {
+  const uint64_t ram_mb = world::detect_streaming_policy().host_ram_mb;
+  return (ram_mb >= 11264ull) ? 10u : ((ram_mb >= 7168ull) ? 6u : 4u);
+}
 #else
 constexpr size_t kMaxCachedCarAssetKeys = 96u;
 constexpr size_t kMaxCachedSlodCarKeys = 48u;
@@ -147,6 +157,10 @@ void evict_stale_car_keys(ShiftRenderContext& ctx, const std::string& keep_key) 
     return n;
   };
 
+#ifdef __ANDROID__
+  const size_t kMaxCachedSlodCarKeys = resolve_android_max_slod_keys();
+  const size_t kMaxCachedCarAssetKeys = resolve_android_max_car_keys();
+#endif
   while (count_slods() > kMaxCachedSlodCarKeys) {
     const std::string victim = pick_oldest(/*slod_only=*/true);
     if (victim.empty()) break;
@@ -216,7 +230,12 @@ void ShiftRenderContext::drain_one_baked_car(std::string& err) {
 void ShiftRenderContext::trim_cached_car_assets_for_world_switch() {
   car_asset_fast_cache.clear();
   active_car_keys_this_frame.clear();
-  while (car_asset_by_key.size() > kRetainCarAssetKeysOnWorldSwitch) {
+#ifdef __ANDROID__
+  const size_t retain_limit = resolve_android_retain_car_keys();
+#else
+  const size_t retain_limit = kRetainCarAssetKeysOnWorldSwitch;
+#endif
+  while (car_asset_by_key.size() > retain_limit) {
     std::string victim_key;
     uint64_t oldest_tick = UINT64_MAX;
     for (const auto& [k, _idx] : car_asset_by_key) {

@@ -167,12 +167,9 @@ inline uint64_t hash_runtime_pgeo_state(const ShiftFrameDesc& frame) {
   }
   if (frame.anim_bones && frame.anim_bone_count > 0u) {
     mix(uint64_t(frame.anim_bone_count) ^ 0x51C1B0E5ull);
-    const uint32_t step = (frame.anim_bone_count > 64u) ? (frame.anim_bone_count / 64u) : 1u;
-    for (uint32_t bi = 0u; bi < frame.anim_bone_count; bi += step) {
-      const auto& b = frame.anim_bones[bi];
-      mix(uint64_t(bits_f(b.trans[0])) ^ (uint64_t(bits_f(b.trans[1])) << 32));
-      mix(uint64_t(bits_f(b.trans[2])) ^ (uint64_t(b.rot_f16[0]) << 32) ^ (uint64_t(b.rot_f16[4]) << 48));
-    }
+    const auto* q = reinterpret_cast<const uint64_t*>(frame.anim_bones);
+    const size_t n64 = size_t(frame.anim_bone_count) * (sizeof(ShiftAnimBone32) / sizeof(uint64_t));
+    for (size_t i = 0u; i < n64; ++i) mix(q[i]);
   }
   return h;
 }

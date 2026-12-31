@@ -58,8 +58,8 @@ bool load_retail_treadmark(const std::filesystem::path& game_root, fh1::RgbaImag
           const auto rd = ar->read(m);
           if (rd.ok() && !rd.data.empty()) {
             const auto dec = fh1::decode_xds(rd.data, false);
-            if ((dec.status == fh1::XdsStatus::kOk || dec.status == fh1::XdsStatus::kBaseOnly) &&
-                !dec.levels.empty() && dec.levels[0].width >= 32 && dec.levels[0].height >= 32) {
+            if ((dec.status == fh1::XdsStatus::kOk || dec.status == fh1::XdsStatus::kBaseOnly) && !dec.levels.empty() &&
+                dec.levels[0].width >= 32 && dec.levels[0].height >= 32) {
               out = dec.levels[0];
               return true;
             }
@@ -351,8 +351,8 @@ bool Showroom::init_vfx(const world::ParticleLibrary* lib, std::string& error) {
         // Bind spectator atlas to albedo (0) and light_map (3) for night stage light bounce.
         const VkImageView white = gpu_textures_[0].view;
         const VkImageView flat_n = flat_normal_tex_.view ? flat_normal_tex_.view : white;
-        const VkImageView views[8] = {spectator_atlas_.view, white, white, spectator_atlas_.view,
-                                      flat_n,                white, white, white};
+        const VkImageView views[8] = {
+            spectator_atlas_.view, white, white, spectator_atlas_.view, flat_n, white, white, white};
         VkDescriptorImageInfo imgs[8];
         VkWriteDescriptorSet writes[8];
         for (uint32_t b = 0; b < 8; ++b) {
@@ -535,8 +535,7 @@ bool Showroom::init_vfx(const world::ParticleLibrary* lib, std::string& error) {
     gp.pColorBlendState = &cb;
     gp.pDynamicState = &dyn;
     gp.layout = particle_pipe_layout_;
-    VkResult r1 =
-        vkCreateGraphicsPipelines(r_.device_, r_.pipeline_cache(), 1, &gp, nullptr, &particle_alpha_pipe_);
+    VkResult r1 = vkCreateGraphicsPipelines(r_.device_, r_.pipeline_cache(), 1, &gp, nullptr, &particle_alpha_pipe_);
     ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
     ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
     VkResult r2 = vkCreateGraphicsPipelines(r_.device_, r_.pipeline_cache(), 1, &gp, nullptr, &particle_add_pipe_);
@@ -612,9 +611,18 @@ bool Showroom::init_vfx(const world::ParticleLibrary* lib, std::string& error) {
 
 bool Showroom::rebuild_vfx_msaa_pipelines(std::string& error) {
   if (!vfx_ready_ || !r_.device_ || !particle_pipe_layout_ || !skid_pipe_layout_) return true;
-  if (particle_alpha_pipe_) { vkDestroyPipeline(r_.device_, particle_alpha_pipe_, nullptr); particle_alpha_pipe_ = VK_NULL_HANDLE; }
-  if (particle_add_pipe_) { vkDestroyPipeline(r_.device_, particle_add_pipe_, nullptr); particle_add_pipe_ = VK_NULL_HANDLE; }
-  if (skid_pipe_) { vkDestroyPipeline(r_.device_, skid_pipe_, nullptr); skid_pipe_ = VK_NULL_HANDLE; }
+  if (particle_alpha_pipe_) {
+    vkDestroyPipeline(r_.device_, particle_alpha_pipe_, nullptr);
+    particle_alpha_pipe_ = VK_NULL_HANDLE;
+  }
+  if (particle_add_pipe_) {
+    vkDestroyPipeline(r_.device_, particle_add_pipe_, nullptr);
+    particle_add_pipe_ = VK_NULL_HANDLE;
+  }
+  if (skid_pipe_) {
+    vkDestroyPipeline(r_.device_, skid_pipe_, nullptr);
+    skid_pipe_ = VK_NULL_HANDLE;
+  }
   if (particle_gpu_pool_) particle_gpu_pool_->invalidate_depth();
 
   auto make_mod = [&](const uint32_t* code, size_t bytes, VkShaderModule& m) {
@@ -654,9 +662,10 @@ bool Showroom::rebuild_vfx_msaa_pipelines(std::string& error) {
     VkShaderModule pv = VK_NULL_HANDLE, pf = VK_NULL_HANDLE;
     VK_TRY(make_mod(kParticle_vert_spv, sizeof(kParticle_vert_spv), pv), "particle vert");
     VK_TRY(make_mod(kParticle_frag_spv, sizeof(kParticle_frag_spv), pf), "particle frag");
-    const VkPipelineShaderStageCreateInfo st[2] = {
-        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, pv, "main", nullptr},
-        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, pf, "main", &spec}};
+    const VkPipelineShaderStageCreateInfo st[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+                                                    VK_SHADER_STAGE_VERTEX_BIT, pv, "main", nullptr},
+                                                   {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+                                                    VK_SHADER_STAGE_FRAGMENT_BIT, pf, "main", &spec}};
     const VkVertexInputBindingDescription bind{0, sizeof(ParticleGpu), VK_VERTEX_INPUT_RATE_INSTANCE};
     const VkVertexInputAttributeDescription attrs[8] = {
         {0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0},  {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16},
@@ -710,13 +719,15 @@ bool Showroom::rebuild_vfx_msaa_pipelines(std::string& error) {
     VkShaderModule sv = VK_NULL_HANDLE, sf = VK_NULL_HANDLE;
     VK_TRY(make_mod(kSkid_vert_spv, sizeof(kSkid_vert_spv), sv), "skid vert");
     VK_TRY(make_mod(kSkid_frag_spv, sizeof(kSkid_frag_spv), sf), "skid frag");
-    const VkPipelineShaderStageCreateInfo st[2] = {
-        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, sv, "main", nullptr},
-        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, sf, "main", &spec1}};
+    const VkPipelineShaderStageCreateInfo st[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+                                                    VK_SHADER_STAGE_VERTEX_BIT, sv, "main", nullptr},
+                                                   {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+                                                    VK_SHADER_STAGE_FRAGMENT_BIT, sf, "main", &spec1}};
     const VkVertexInputBindingDescription bind{0, sizeof(SkidGpuVertex), VK_VERTEX_INPUT_RATE_VERTEX};
-    const VkVertexInputAttributeDescription attrs[4] = {
-        {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0}, {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12},
-        {2, 0, VK_FORMAT_R32G32_SFLOAT, 24},   {3, 0, VK_FORMAT_R8G8B8A8_UNORM, 32}};
+    const VkVertexInputAttributeDescription attrs[4] = {{0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},
+                                                        {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12},
+                                                        {2, 0, VK_FORMAT_R32G32_SFLOAT, 24},
+                                                        {3, 0, VK_FORMAT_R8G8B8A8_UNORM, 32}};
     VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     vi.vertexBindingDescriptionCount = 1;
     vi.pVertexBindingDescriptions = &bind;
@@ -888,8 +899,7 @@ void Showroom::set_debris_mesh(const std::vector<world::DebrisVertex>& tris) {
   // Smooth near-camera lens fade (0.45..1.20 m from cam_eye) replaces the old 2.15 m
   // per-triangle cut so debris tumbling over the hood/windshield never rips holes in cockpit view.
   const auto cam_eye = eye_in_scenery(world_transform_);
-  const bool have_cam_eye =
-      std::isfinite(cam_eye[0]) && std::isfinite(cam_eye[1]) && std::isfinite(cam_eye[2]);
+  const bool have_cam_eye = std::isfinite(cam_eye[0]) && std::isfinite(cam_eye[1]) && std::isfinite(cam_eye[2]);
   constexpr float kLensNearCullM = 0.45f;
   constexpr float kLensFadeEndM = 1.20f;
 
@@ -992,7 +1002,7 @@ void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>
     auto it = pgeo_gpu_meshes_.find(inst.variant_key);
     if (it == pgeo_gpu_meshes_.end()) {
       if (!burst_uploads && !inst.is_daytime_beam && new_pgeo_uploads >= 1) continue;
-      if (new_pgeo_uploads >= 16) continue;
+      if (!burst_uploads && new_pgeo_uploads >= 16) continue;
       ++new_pgeo_uploads;
       const auto& sm = inst.obj->submeshes[inst.submesh_index];
       if (sm.indices.size() < 3u) continue;
@@ -1011,10 +1021,12 @@ void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>
           if (!pgeo_tex_set) pgeo_tex_async::add_waiter(this, chosen, inst.variant_key);
         } else if (!chosen.empty()) {
           pgeo_tex_sets_[chosen] = VK_NULL_HANDLE;
-          pgeo_tex_async::request(this, chosen, inst.variant_key,
-                                  [pgeo_root](const std::string& name, bake::Texture& out) {
-                                    return pgeo_tex_resolve::decode_texture(pgeo_root, name, out);
-                                  });
+          pgeo_tex_async::request(
+              this, chosen, inst.variant_key,
+              [pgeo_root](const std::string& name, bake::Texture& out) {
+                return pgeo_tex_resolve::decode_texture(pgeo_root, name, out);
+              },
+              inst.is_daytime_beam);
         }
       }
 
@@ -1083,10 +1095,11 @@ void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>
       it = pgeo_gpu_meshes_.emplace(inst.variant_key, std::move(gpu_mesh)).first;
     }
     ActivePgeoDraw ad{&it->second, {}, inst.pulse};
-    if (inst.skin_bones && inst.skin_bone_count > 0u) {
+    if (inst.obj->submeshes[inst.submesh_index].is_skinned) {
       ad.skin_vb = showroom_skinned_pgeo::upload(
-          this, r_.allocator_, &it->second, inst.obj->submeshes[inst.submesh_index], inst.skin_bones,
-          inst.skin_bone_count, r_.frame_slot(), &ad.skin_radius, ad.skin_center);
+          this, r_.allocator_, inst.instance_id ? inst.instance_id : uint64_t(uintptr_t(&it->second)),
+          uint32_t(inst.submesh_index), inst.obj->submeshes[inst.submesh_index], inst.skin_bones, inst.skin_bone_count,
+          r_.frame_slot(), &ad.skin_radius, ad.skin_center);
       if (!ad.skin_vb) continue;  // Never draw a static T-pose fallback when skinning fails.
     }
     std::memcpy(ad.model, inst.model, sizeof ad.model), pgeo_active_draws_.push_back(ad);
@@ -1138,17 +1151,16 @@ void Showroom::prepare_spectators() {
     }
   }
   frustum.active = frustum_ok && world_cull_;
-  const std::array<float, 3> cam_fwd = frustum_ok
-      ? std::array<float, 3>{frustum.planes[4][0], frustum.planes[4][1], frustum.planes[4][2]}
-      : std::array<float, 3>{0.0f, 0.0f, 1.0f};
+  const std::array<float, 3> cam_fwd =
+      frustum_ok ? std::array<float, 3>{frustum.planes[4][0], frustum.planes[4][1], frustum.planes[4][2]}
+                 : std::array<float, 3>{0.0f, 0.0f, 1.0f};
 
   auto& cache = spectator_anim_.frame_cache();
   const double cdx = eye_gx - cache.eye_x;
   const double cdy = eye_gy - cache.eye_y;
   const double cdz = eye_gz - cache.eye_z;
   const double cam_move2 = cdx * cdx + cdy * cdy + cdz * cdz;
-  const float fwd_dot =
-      cam_fwd[0] * cache.cam_fwd[0] + cam_fwd[1] * cache.cam_fwd[1] + cam_fwd[2] * cache.cam_fwd[2];
+  const float fwd_dot = cam_fwd[0] * cache.cam_fwd[0] + cam_fwd[1] * cache.cam_fwd[1] + cam_fwd[2] * cache.cam_fwd[2];
   const float dt_anim = std::fabs(tod_real_time_ - cache.time_sec);
   // Throttle animated crowd rebuilds cleanly: 60 Hz close-up (<= 40 m), 25 Hz distant (> 40 m),
   // and skip completely when paused (dt_anim == 0) with stationary camera/world!
@@ -1164,14 +1176,14 @@ void Showroom::prepare_spectators() {
   const float min_interval = (cache.nearest_dist > 40.0f) ? (1.0f / 25.0f) : (1.0f / 60.0f);
   const bool need_rebuild = !cache.valid || cache.world_gen != world_generation_ ||
                             cache.origin_x != world_origin_[0] || cache.origin_z != world_origin_[1] ||
-                            std::fabs(night_f - cache.night_f) > 0.04f || cam_move2 > (6.0 * 6.0) ||
-                            fwd_dot < 0.94f || (dt_anim + 1e-4f) >= min_interval;
+                            std::fabs(night_f - cache.night_f) > 0.04f || cam_move2 > (6.0 * 6.0) || fwd_dot < 0.94f ||
+                            (dt_anim + 1e-4f) >= min_interval;
 #else
   const float min_interval = (cache.nearest_dist > 40.0f) ? (1.0f / 25.0f) : (1.0f / 60.0f);
   const bool need_rebuild = !cache.valid || cache.world_gen != world_generation_ ||
                             cache.origin_x != world_origin_[0] || cache.origin_z != world_origin_[1] ||
-                            std::fabs(night_f - cache.night_f) > 0.04f || cam_move2 > (2.5 * 2.5) ||
-                            fwd_dot < 0.96f || (dt_anim + 1e-4f) >= min_interval;
+                            std::fabs(night_f - cache.night_f) > 0.04f || cam_move2 > (2.5 * 2.5) || fwd_dot < 0.96f ||
+                            (dt_anim + 1e-4f) >= min_interval;
 #endif
   if (!need_rebuild) return;
 
@@ -1218,9 +1230,8 @@ void Showroom::record_debris_pass(VkCommandBuffer cmd, bool blended) {
                                (external_spectators_active_ || spectator_anim_.catalog().has_3d_spectators());
   if (!draw_debris && !draw_pgeo && !draw_spectators) return;
 
-  const bool day_only =
-      !(vol_beam_count_ > 0u && vol_night_factor_ > 0.015f) &&
-      (frame_.dyn_light_meta[0] < 0.5f) && (frame_.ground_color[3] >= -0.5f);
+  const bool day_only = !(vol_beam_count_ > 0u && vol_night_factor_ > 0.015f) && (frame_.dyn_light_meta[0] < 0.5f) &&
+                        (frame_.ground_color[3] >= -0.5f);
   const VkPipeline op_pipe = (day_only && world_opaque_day_) ? world_opaque_day_ : world_opaque_;
   const VkPipeline cov_pipe =
       (day_only && world_coverage_day_) ? world_coverage_day_ : (world_coverage_ ? world_coverage_ : op_pipe);
@@ -1263,8 +1274,7 @@ void Showroom::record_debris_pass(VkCommandBuffer cmd, bool blended) {
       const bool want_fade = blended;
       for (const auto& b : debris_batches_) {
         if (b.vertex_count == 0 || (b.fading != 0) != want_fade) continue;
-        VkDescriptorSet tex_set =
-            (b.texture_record != kNoWorldTexture) ? world_set(b.texture_record) : VK_NULL_HANDLE;
+        VkDescriptorSet tex_set = (b.texture_record != kNoWorldTexture) ? world_set(b.texture_record) : VK_NULL_HANDLE;
         const bool use_alpha = want_fade && alpha_pipe != VK_NULL_HANDLE;
         // params[3] = 0.5f identifies debris so world_vert.glsl's daylight laser-beam cull
         // (params.w > 0.75) never collapses fading untextured debris in daylight.
@@ -1273,7 +1283,7 @@ void Showroom::record_debris_pass(VkCommandBuffer cmd, bool blended) {
           bind_pipe(use_alpha ? alpha_pipe : (b.cutout ? cov_pipe : op_pipe));
           const VkDescriptorSet sets[2] = {frame_set_, tex_set};
           vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 2, sets, 0, nullptr);
-          uint32_t fl = 1u;  // kFlagTextured
+          uint32_t fl = 1u;                                         // kFlagTextured
           if (b.cutout && (single_sample || use_alpha)) fl |= 64u;  // kFlagAlphaTest
           pc.tint[0] = pc.tint[1] = pc.tint[2] = pc.tint[3] = 1.0f;
           pc.params[0] = use_alpha ? 2.0f : (b.cutout ? 1.0f : 0.0f);
@@ -1315,8 +1325,8 @@ void Showroom::record_debris_pass(VkCommandBuffer cmd, bool blended) {
     auto mul4 = [](const float a[16], const float b[16], float out[16]) {
       for (int c = 0; c < 4; ++c) {
         for (int r = 0; r < 4; ++r) {
-          out[c * 4 + r] = a[0 * 4 + r] * b[c * 4 + 0] + a[1 * 4 + r] * b[c * 4 + 1] +
-                           a[2 * 4 + r] * b[c * 4 + 2] + a[3 * 4 + r] * b[c * 4 + 3];
+          out[c * 4 + r] = a[0 * 4 + r] * b[c * 4 + 0] + a[1 * 4 + r] * b[c * 4 + 1] + a[2 * 4 + r] * b[c * 4 + 2] +
+                           a[3 * 4 + r] * b[c * 4 + 3];
         }
       }
     };
@@ -1384,15 +1394,17 @@ void Showroom::record_debris_pass(VkCommandBuffer cmd, bool blended) {
       ppc.params[0] = is_beam ? 3.0f : (use_alpha ? 2.0f : 0.0f);  // kAdditive beams, kAlpha flames, kOpaque props
       ppc.params[1] = has_tex ? 1.0f : 65536.0f;
       ppc.params[3] = is_beam ? 2.0f : 1.0f;  // 2.0 = retail PS f43ab9ca7d lit volumetric light cone
-      ppc.uv1[3] = (is_beam && !ad.mesh->is_daytime_beam)
-                       ? (pc.uv1[3] * std::clamp((frame_.sky_color[3] - 0.08f) / 0.28f, 0.0f, 1.0f))
-                       : pc.uv1[3];
+      ppc.uv1[3] =
+          ad.mesh->is_daytime_beam
+              ? 1.0f
+              : (is_beam ? (pc.uv1[3] * std::clamp((frame_.sky_color[3] - 0.08f) / 0.28f, 0.0f, 1.0f)) : pc.uv1[3]);
       if (ad.mesh->is_balloon_flame)
         ppc.tint[0] = ppc.tint[1] = ad.pulse, ppc.tint[2] = ppc.tint[3] = 1.0f;
       else if (has_tex)
         ppc.tint[0] = ppc.tint[1] = ppc.tint[2] = ppc.tint[3] = 1.0f;
       else
-        ppc.tint[0] = ppc.tint[1] = ppc.tint[2] = is_beam ? 0.18f : 0.32f, ppc.tint[3] = 1.0f;
+        ppc.tint[0] = ppc.tint[1] = ppc.tint[2] = ad.mesh->is_daytime_beam ? 1.0f : (is_beam ? 0.18f : 0.32f),
+        ppc.tint[3] = 1.0f;
       const VkBuffer vb_bind = (ad.skin_vb != VK_NULL_HANDLE) ? ad.skin_vb : ad.mesh->vb.buffer;
       const VkDeviceSize vb_off = 0;
       if (ad.mesh != bound_mesh) {
@@ -1484,8 +1496,8 @@ void Showroom::record_skidmarks_draw(VkCommandBuffer cmd) {
     pc.up_dir[3] = 0.0f;
     const VkDescriptorSet sets[2] = {frame_set_, skid_sets_[0]};
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skid_pipe_layout_, 0, 2, sets, 0, nullptr);
-    vkCmdPushConstants(cmd, skid_pipe_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                       sizeof pc, &pc);
+    vkCmdPushConstants(cmd, skid_pipe_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc,
+                       &pc);
     VkDeviceSize at = dyn_sync(skid_asphalt_buf_, VkDeviceSize(skid_asphalt_count_) * sizeof(SkidGpuVertex));
     vkCmdBindVertexBuffers(cmd, 0, 1, &skid_asphalt_buf_.buf.buffer, &at);
     vkCmdDraw(cmd, skid_asphalt_count_, 1, 0, 0);
@@ -1494,8 +1506,8 @@ void Showroom::record_skidmarks_draw(VkCommandBuffer cmd) {
     pc.up_dir[3] = 1.0f;
     const VkDescriptorSet sets[2] = {frame_set_, skid_sets_[1]};
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skid_pipe_layout_, 0, 2, sets, 0, nullptr);
-    vkCmdPushConstants(cmd, skid_pipe_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                       sizeof pc, &pc);
+    vkCmdPushConstants(cmd, skid_pipe_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc,
+                       &pc);
     VkDeviceSize at = dyn_sync(skid_rut_buf_, VkDeviceSize(skid_rut_count_) * sizeof(SkidGpuVertex));
     vkCmdBindVertexBuffers(cmd, 0, 1, &skid_rut_buf_.buf.buffer, &at);
     vkCmdDraw(cmd, skid_rut_count_, 1, 0, 0);
@@ -1590,7 +1602,7 @@ void Showroom::record_particles_draw(VkCommandBuffer cmd) {
 namespace {
 
 struct DetachedCarPartBody {
-  int part_kind = 0;  // 0=front bumper, 1=rear bumper, 2=left mirror, 3=right mirror, 4=rear wing
+  int part_kind = 0;                // 0=front bumper, 1=rear bumper, 2=left mirror, 3=right mirror, 4=rear wing
   std::array<float, 16> car_m0{};   // car model-to-world matrix at exact detachment instant
   std::array<float, 3> pivot_w0{};  // part centroid in world space at detachment instant
   std::array<float, 3> pos{};       // current centroid position in world space
@@ -1608,8 +1620,8 @@ void mul4x4_col(const float a[16], const float b[16], float out[16]) {
   float r[16];
   for (int c = 0; c < 4; ++c) {
     for (int row = 0; row < 4; ++row) {
-      r[c * 4 + row] = a[0 * 4 + row] * b[c * 4 + 0] + a[1 * 4 + row] * b[c * 4 + 1] +
-                       a[2 * 4 + row] * b[c * 4 + 2] + a[3 * 4 + row] * b[c * 4 + 3];
+      r[c * 4 + row] = a[0 * 4 + row] * b[c * 4 + 0] + a[1 * 4 + row] * b[c * 4 + 1] + a[2 * 4 + row] * b[c * 4 + 2] +
+                       a[3 * 4 + row] * b[c * 4 + 3];
     }
   }
   std::memcpy(out, r, sizeof(r));
@@ -1623,9 +1635,8 @@ bool invert_rigid_or_affine(const float m[16], float out[16]) {
   if (std::fabs(det) < 1e-12) return false;
   const double id = 1.0 / det;
   const double inv[9] = {
-      (e * k - f * h) * id, (c * h - b * k) * id, (b * f - c * e) * id,
-      (f * g - d * k) * id, (a * k - c * g) * id, (c * d - a * f) * id,
-      (d * h - e * g) * id, (b * g - a * h) * id, (a * e - b * d) * id,
+      (e * k - f * h) * id, (c * h - b * k) * id, (b * f - c * e) * id, (f * g - d * k) * id, (a * k - c * g) * id,
+      (c * d - a * f) * id, (d * h - e * g) * id, (b * g - a * h) * id, (a * e - b * d) * id,
   };
   std::memset(out, 0, sizeof(float) * 16);
   for (int row = 0; row < 3; ++row)
@@ -1642,9 +1653,18 @@ void build_part_world_delta(const DetachedCarPartBody& b, float scale, float out
   const drive::Vec3 ry = drive::rotate(b.delta_rot, {0.0, double(scale), 0.0});
   const drive::Vec3 rz = drive::rotate(b.delta_rot, {0.0, 0.0, double(scale)});
   // D(v) = pos + R(delta_rot) * scale * (v - pivot_w0)
-  out[0] = float(rx.x); out[1] = float(rx.y); out[2] = float(rx.z); out[3] = 0.0f;
-  out[4] = float(ry.x); out[5] = float(ry.y); out[6] = float(ry.z); out[7] = 0.0f;
-  out[8] = float(rz.x); out[9] = float(rz.y); out[10] = float(rz.z); out[11] = 0.0f;
+  out[0] = float(rx.x);
+  out[1] = float(rx.y);
+  out[2] = float(rx.z);
+  out[3] = 0.0f;
+  out[4] = float(ry.x);
+  out[5] = float(ry.y);
+  out[6] = float(ry.z);
+  out[7] = 0.0f;
+  out[8] = float(rz.x);
+  out[9] = float(rz.y);
+  out[10] = float(rz.z);
+  out[11] = 0.0f;
   const double px = b.pivot_w0[0], py = b.pivot_w0[1], pz = b.pivot_w0[2];
   out[12] = float(double(b.pos[0]) - (rx.x * px + ry.x * py + rz.x * pz));
   out[13] = float(double(b.pos[1]) - (rx.y * px + ry.y * py + rz.y * pz));
@@ -1656,9 +1676,9 @@ void build_part_world_delta(const DetachedCarPartBody& b, float scale, float out
 
 void spawn_detached_car_part(const void* owner_key, int part_kind, const float car_model_to_world[16],
                              const std::array<float, 3>& part_center_model,
-                             const std::array<float, 3>& part_half_extents,
-                             const std::array<float, 3>& car_vel, const std::array<float, 3>& car_fwd,
-                             const std::array<float, 3>& car_right, const std::array<float, 3>& car_up) {
+                             const std::array<float, 3>& part_half_extents, const std::array<float, 3>& car_vel,
+                             const std::array<float, 3>& car_fwd, const std::array<float, 3>& car_right,
+                             const std::array<float, 3>& car_up) {
   if (!owner_key || !car_model_to_world || part_kind < 0 || part_kind >= 5) return;
   DetachedCarPartBody b{};
   b.part_kind = part_kind;
@@ -1671,47 +1691,24 @@ void spawn_detached_car_part(const void* owner_key, int part_kind, const float c
   };
   b.pos = b.pivot_w0;
   b.delta_rot = {0.0, 0.0, 0.0, 1.0};
-  b.ground_radius = std::clamp(std::min({part_half_extents[0], part_half_extents[1], part_half_extents[2]}), 0.06f, 0.28f);
+  b.ground_radius =
+      std::clamp(std::min({part_half_extents[0], part_half_extents[1], part_half_extents[2]}), 0.06f, 0.28f);
 
-  // Deterministic tumble impulse tuned per detached component so the car's actual baked
-  // bumper/mirror/wing detaches cleanly from its exact mounting pose and tumbles down the road.
-  float fwd_kick = 0.0f, right_kick = 0.0f, up_kick = 2.4f;
-  switch (part_kind) {
-    case 0:  // front bumper
-      fwd_kick = 3.0f;
-      right_kick = 1.5f;
-      up_kick = 2.2f;
-      b.omega = {4.0f, 2.6f, -1.8f};
-      break;
-    case 1:  // rear bumper
-      fwd_kick = -3.6f;
-      right_kick = -1.4f;
-      up_kick = 2.1f;
-      b.omega = {-4.4f, 2.2f, 2.0f};
-      break;
-    case 2:  // left mirror
-      fwd_kick = -1.2f;
-      right_kick = -4.0f;
-      up_kick = 3.4f;
-      b.omega = {8.0f, -6.0f, 8.5f};
-      break;
-    case 3:  // right mirror
-      fwd_kick = -1.2f;
-      right_kick = 4.0f;
-      up_kick = 3.4f;
-      b.omega = {-8.0f, 6.2f, -8.5f};
-      break;
-    default:  // rear wing (4)
-      fwd_kick = -4.2f;
-      right_kick = 0.9f;
-      up_kick = 4.2f;
-      b.omega = {-6.5f, 1.8f, 3.2f};
-      break;
-  }
-
+  // Deterministic tumble impulse per detached component (0=front bumper, 1=rear bumper, 2/3=mirrors, 4=wing).
+  struct PartKick {
+    float fwd, right, up;
+    std::array<float, 3> omega;
+  };
+  static constexpr PartKick kKicks[5] = {
+      {3.0f, 1.5f, 2.2f, {4.0f, 2.6f, -1.8f}},   {-3.6f, -1.4f, 2.1f, {-4.4f, 2.2f, 2.0f}},
+      {-1.2f, -4.0f, 3.4f, {8.0f, -6.0f, 8.5f}}, {-1.2f, 4.0f, 3.4f, {-8.0f, 6.2f, -8.5f}},
+      {-4.2f, 0.9f, 4.2f, {-6.5f, 1.8f, 3.2f}},
+  };
+  const PartKick& pk = kKicks[(part_kind >= 0 && part_kind < 4) ? part_kind : 4];
+  b.omega = pk.omega;
   for (int k = 0; k < 3; ++k) {
-    b.vel[size_t(k)] = car_vel[size_t(k)] * 0.78f + car_fwd[size_t(k)] * fwd_kick +
-                       car_right[size_t(k)] * right_kick + car_up[size_t(k)] * up_kick;
+    b.vel[size_t(k)] = car_vel[size_t(k)] * 0.78f + car_fwd[size_t(k)] * pk.fwd + car_right[size_t(k)] * pk.right +
+                       car_up[size_t(k)] * pk.up;
   }
 
   std::lock_guard<std::mutex> lock(g_detached_parts_mutex);
@@ -1789,21 +1786,12 @@ void step_detached_car_parts(const void* owner_key, float dt, const drive::Groun
               if (gnd_y <= prev_y + 0.35f && b.pos[1] - r_gnd < gnd_y) {
                 b.pos[1] = gnd_y + r_gnd;
                 if (b.vel[1] < -0.65f) {
-                  b.vel[1] = -b.vel[1] * 0.36f;
-                  b.vel[0] *= 0.74f;
-                  b.vel[2] *= 0.74f;
-                  b.omega[0] *= 0.78f;
-                  b.omega[1] *= 0.78f;
-                  b.omega[2] *= 0.78f;
+                  b.vel[1] = -b.vel[1] * 0.36f, b.vel[0] *= 0.74f, b.vel[2] *= 0.74f;
+                  b.omega[0] *= 0.78f, b.omega[1] *= 0.78f, b.omega[2] *= 0.78f;
                 } else {
-                  b.vel[1] = 0.0f;
-                  const float fric = std::exp(-4.2f * step_dt);
-                  b.vel[0] *= fric;
-                  b.vel[2] *= fric;
-                  const float ang_damp = std::exp(-5.0f * step_dt);
-                  b.omega[0] *= ang_damp;
-                  b.omega[1] *= ang_damp;
-                  b.omega[2] *= ang_damp;
+                  const float fric = std::exp(-4.2f * step_dt), ang_damp = std::exp(-5.0f * step_dt);
+                  b.vel[1] = 0.0f, b.vel[0] *= fric, b.vel[2] *= fric;
+                  b.omega[0] *= ang_damp, b.omega[1] *= ang_damp, b.omega[2] *= ang_damp;
                 }
               }
             }

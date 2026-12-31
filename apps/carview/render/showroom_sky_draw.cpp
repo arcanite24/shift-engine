@@ -18,6 +18,7 @@ namespace {
 
 struct CloudScrollState {
   bool initialized = false;
+  bool pending_sky_lut_reset = false;
   float last_real_time = 0.0f;
   bool shadow_init = false;
   float smooth_shadow_w = 0.0f;
@@ -57,6 +58,66 @@ float compute_target_shadow_w(const world::TodState& t) {
   const float sun_u = std::clamp((sun_luma - 0.02f) / 0.22f, 0.0f, 1.0f);
   const float sun_smooth = sun_u * sun_u * (3.0f - 2.0f * sun_u);
   return std::clamp(t.shadow_intensity, 0.0f, 1.0f) * elev_smooth * sun_smooth;
+}
+
+float compute_open_world_night_factor(const world::TodState& t) {
+  if (t.is_moon) return 1.0f;
+  return std::max(std::clamp(t.day_night_post, 0.0f, 1.0f), std::clamp(t.switch_on_lights, 0.0f, 1.0f));
+}
+
+void compute_xb1_solar_dir(const world::TodState& t, float night_f, float out_sun[3]) {
+  for (int i = 0; i < 3; ++i) {
+    out_sun[i] = t.is_moon ? t.sun_dir[size_t(i)] : t.sun_object_dir[size_t(i)];
+  }
+  // Retail FH1 SunPos teleports to overhead Moon at night; depress physical solar vector cleanly below horizon.
+  if (night_f > 0.01f) {
+    out_sun[1] = out_sun[1] * (1.0f - night_f) + (-0.35f) * night_f;
+  }
+  const float sl = std::sqrt(out_sun[0] * out_sun[0] + out_sun[1] * out_sun[1] + out_sun[2] * out_sun[2]);
+  if (sl > 1e-4f) out_sun[0] /= sl, out_sun[1] /= sl, out_sun[2] /= sl;
+}
+
+detail::Xb1SkyIntegralParams build_xb1_sky_params(const world::TodState& tod, float real_time_sec,
+                                                  const NextGenWeatherRuntime& wrt, bool active, bool force_reset,
+                                                  VkDevice dev, VmaAllocator alloc, VkPipelineCache cache,
+                                                  VkSampler smp) {
+  detail::Xb1SkyIntegralParams sp{};
+  sp.device = dev, sp.allocator = alloc, sp.pipe_cache = cache, sp.sampler = smp;
+  sp.active = active;
+  sp.is_moon = tod.is_moon;
+  sp.force_reset = force_reset;
+  float eff_tod_hours = tod.tod_sec / 3600.0f;
+  if ((tod.fog_linear_mode || tod.fm4_car_lighting) && tod.tod_sec <= 1.0f) {
+    eff_tod_hours = (tod.sun_dir[1] <= -0.05f) ? 0.0f : (6.0f + 6.5f * std::clamp(tod.sun_dir[1] / 0.78f, 0.0f, 1.0f));
+  }
+  sp.tod_hours = eff_tod_hours;
+  sp.real_time_sec = real_time_sec;
+  const bool is_360_open_world = !tod.fog_linear_mode && !tod.fm4_car_lighting;
+  const float night_f = is_360_open_world ? compute_open_world_night_factor(tod) : 0.0f;
+  sp.day_night_post = night_f;
+  sp.sun_color_luma = std::max({tod.sun_color[0], tod.sun_color[1], tod.sun_color[2], 0.0f});
+  if (is_360_open_world) {
+    compute_xb1_solar_dir(tod, night_f, sp.sun_dir);
+    sp.has_retail_night_atmo = true;
+    const float sg = std::max(tod.sky_gain, 0.0f);
+    for (int i = 0; i < 3; ++i) {
+      sp.night_atmo_bot[i] = std::max(tod.atmo_bottom[size_t(i)], 0.0f) * sg;
+      sp.night_atmo_top[i] = std::max(tod.atmo_top[size_t(i)], 0.0f) * sg;
+      sp.night_moon_color[i] = tod.is_moon ? std::max(tod.sun_color[size_t(i)], 0.0f) : 0.025f;
+    }
+  } else {
+    for (int i = 0; i < 3; ++i) sp.sun_dir[i] = tod.sun_dir[size_t(i)];
+  }
+  for (int i = 0; i < 3; ++i) {
+    sp.moon_dir[i] = tod.is_moon ? tod.sun_object_dir[size_t(i)] : -tod.sun_dir[size_t(i)];
+    const float fc = std::max(tod.fog_color[size_t(i)], 0.0f);
+    sp.fog_color[i] = tod.fog_linear_mode ? std::pow(fc, 2.2f) : fc;
+  }
+  if (!tod.is_moon) sp.moon_dir[1] = std::max(sp.moon_dir[1], 0.15f);
+  sp.storm_weight = std::clamp(wrt.rain_intensity, 0.0f, 1.0f);
+  const float cloud_ov = std::clamp((wrt.cloud_shadow_intensity - 0.22f) / 0.55f, 0.0f, 1.0f);
+  sp.overcast_weight = std::clamp(std::max(cloud_ov, wrt.dampness), 0.0f, 1.0f);
+  return sp;
 }
 
 template <typename Vec3>
@@ -149,6 +210,7 @@ void Showroom::set_tod(const world::TodState& tod, int moon_phase, float real_ti
     st.smooth_shadow_w = compute_target_shadow_w(tod);
     st.last_tod_sec = tod.tod_sec;
     st.shadow_init = true;
+    st.pending_sky_lut_reset = true;
     st.initialized = true;
   } else {
     const double raw_dt = double(real_time_sec) - double(st.last_real_time);
@@ -165,9 +227,10 @@ void Showroom::set_tod(const world::TodState& tod, int moon_phase, float real_ti
     const float target_sw = compute_target_shadow_w(tod);
     const float tod_diff_raw = std::fabs(tod.tod_sec - st.last_tod_sec);
     const float tod_diff = std::min(tod_diff_raw, 86400.0f - tod_diff_raw);
-    if (!st.shadow_init || tod_diff > 300.0f || sim_dt <= 0.0) {
+    if (!st.shadow_init || tod_diff > 900.0f || sim_dt <= 0.0) {
       st.smooth_shadow_w = target_sw;
       st.shadow_init = true;
+      if (tod_diff > 900.0f) st.pending_sky_lut_reset = true;
     } else {
       const float a = 1.0f - std::exp(-float(sim_dt) / 2.0f);
       st.smooth_shadow_w += (target_sw - st.smooth_shadow_w) * a;
@@ -348,7 +411,16 @@ void Showroom::fill_sky_uniforms(const ShowroomFrame& view_frame, SkyUniforms& u
   u.cam_up[2] = float(-inv[2][1]);
   u.cam_up[3] = tod_real_time_;
 
-  copy_vec3_w(u.sun_dir, t.sun_dir, t.sky_gain);
+  const auto& ng = r_.graphics_settings().nextgen;
+  const uint32_t atmo_tier = uint32_t(uint8_t(ng.atmosphere));
+  const bool is_360_open_world = !t.fog_linear_mode && !t.fm4_car_lighting;
+  if (atmo_tier >= 1u && is_360_open_world) {
+    float eff_sun[3]{};
+    compute_xb1_solar_dir(t, compute_open_world_night_factor(t), eff_sun);
+    copy_vec3_w(u.sun_dir, eff_sun, t.sky_gain);
+  } else {
+    copy_vec3_w(u.sun_dir, t.sun_dir, t.sky_gain);
+  }
   // Retail #3951 VS: quad placed at distance c5.x=300.0 with half-extent c5.y=SunObjectSize.
   copy_vec3_w(u.sun_obj_dir, t.sun_object_dir, std::max(t.sun_object_size / 300.0f, 0.005f));
   copy_vec3_w(u.haze_dir, t.haze_dir, t.is_moon ? 1.0f : 0.0f);
@@ -369,8 +441,6 @@ void Showroom::fill_sky_uniforms(const ShowroomFrame& view_frame, SkyUniforms& u
     }
   }
   fill_sky_cloud_and_fog_uniforms(t, scroll_st, sky_has_textures_, u);
-  const auto& ng = r_.graphics_settings().nextgen;
-  const uint32_t atmo_tier = uint32_t(uint8_t(ng.atmosphere));
   const uint32_t fm3_bit = (atmo_tier >= 1u && t.fog_linear_mode) ? 8u : 0u;
   if (fm3_bit != 0u) {
     // FM3 fog_color/fog_scatter arrive in FM3 gamma space; linearize for physical sky horizon & aerial blends.
@@ -399,31 +469,17 @@ void Showroom::record_sky_before(VkCommandBuffer cmd) {
   const auto& ng = r_.graphics_settings().nextgen;
   const NextGenWeatherRuntime wrt = modern::query_nextgen_weather_for(this);
   const VkSampler sky_samp = r_.sampler_ ? r_.sampler_ : sampler_;
-  detail::Xb1SkyIntegralParams sp{};
-  sp.device = r_.device_;
-  sp.allocator = r_.allocator_;
-  sp.pipe_cache = r_.pipeline_cache();
-  sp.sampler = sky_samp;
-  sp.active = (ng.atmosphere != modern::AtmosphereQuality::kRetail);
-  sp.is_moon = tod_state_.is_moon;
-  float eff_tod_hours = tod_state_.tod_sec / 3600.0f;
-  if ((tod_state_.fog_linear_mode || tod_state_.fm4_car_lighting) && tod_state_.tod_sec <= 1.0f) {
-    // FM3/FM4 circuit tracks often omit 24h tod_sec; map sun elevation cleanly to solar hour [6.0..12.5h] or night.
-    eff_tod_hours = (tod_state_.sun_dir[1] <= -0.05f)
-                        ? 0.0f
-                        : (6.0f + 6.5f * std::clamp(tod_state_.sun_dir[1] / 0.78f, 0.0f, 1.0f));
+  bool sky_lut_reset = false;
+  {
+    std::lock_guard<std::mutex> lock(g_cloud_scroll_mutex);
+    if (auto it = g_cloud_scroll.find(this); it != g_cloud_scroll.end() && it->second.pending_sky_lut_reset) {
+      sky_lut_reset = true;
+      it->second.pending_sky_lut_reset = false;
+    }
   }
-  sp.tod_hours = eff_tod_hours;
-  sp.real_time_sec = tod_real_time_;
-  for (int i = 0; i < 3; ++i) {
-    sp.sun_dir[i] = tod_state_.sun_dir[size_t(i)];
-    sp.moon_dir[i] = tod_state_.is_moon ? tod_state_.sun_object_dir[size_t(i)] : -tod_state_.sun_dir[size_t(i)];
-    const float fc = std::max(tod_state_.fog_color[size_t(i)], 0.0f);
-    sp.fog_color[i] = tod_state_.fog_linear_mode ? std::pow(fc, 2.2f) : fc;
-  }
-  if (!tod_state_.is_moon) sp.moon_dir[1] = std::max(sp.moon_dir[1], 0.15f);
-  sp.storm_weight = std::clamp(wrt.rain_intensity, 0.0f, 1.0f);
-  sp.overcast_weight = std::clamp(std::max(wrt.cloud_shadow_intensity, wrt.dampness), 0.0f, 1.0f);
+  const detail::Xb1SkyIntegralParams sp =
+      build_xb1_sky_params(tod_state_, tod_real_time_, wrt, ng.atmosphere != modern::AtmosphereQuality::kRetail,
+                           sky_lut_reset, r_.device_, r_.allocator_, r_.pipeline_cache(), sky_samp);
   (void)detail::record_xb1_sky_integral(this, cmd, sp);
 
   detail::Xb1RainbowFrameState rbs{};

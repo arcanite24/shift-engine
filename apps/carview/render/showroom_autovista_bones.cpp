@@ -110,22 +110,22 @@ GuestCarLodDecision select_guest_car_lod_tier(bool is_guest, bool force_max_lod,
   GuestCarLodDecision out{};
   const float scale = std::max(model_lod_scale, 0.25f);
 #ifdef __ANDROID__
-  const float mid_dist = 10.0f * scale;
-  const float far_dist = (low_memory_mode ? 36.0f : 48.0f) * scale;
-  const float far_lod_d = (low_memory_mode ? 5.0f : 6.0f) * scale;
-  const float interior_dist = 0.0f;
-  const float caliper_dist = (low_memory_mode ? 4.0f : 6.0f) * scale;
+  const float mid_dist = (low_memory_mode ? 32.0f : 55.0f) * scale;
+  const float far_dist = (low_memory_mode ? 90.0f : 140.0f) * scale;
+  const float far_lod_d = (low_memory_mode ? 24.0f : 45.0f) * scale;
+  const float interior_dist = (low_memory_mode ? 28.0f : 48.0f) * scale;
+  const float caliper_dist = (low_memory_mode ? 12.0f : 22.0f) * scale;
 #elif defined(__APPLE__)
-  const float mid_dist = 24.0f * scale;
-  const float far_dist = 90.0f * scale;
-  const float far_lod_d = 18.0f * scale;
-  const float interior_dist = 10.0f * scale;
-  const float caliper_dist = 10.0f * scale;
+  const float mid_dist = 36.0f * scale;
+  const float far_dist = 110.0f * scale;
+  const float far_lod_d = 28.0f * scale;
+  const float interior_dist = 35.0f * scale;
+  const float caliper_dist = 18.0f * scale;
 #else
   const float mid_dist = (low_memory_mode ? 48.0f : 90.0f) * scale;
   const float far_dist = (low_memory_mode ? 120.0f : 180.0f) * scale;
   const float far_lod_d = (low_memory_mode ? 40.0f : 75.0f) * scale;
-  const float interior_dist = (low_memory_mode ? 32.0f : 55.0f) * scale;
+  const float interior_dist = (low_memory_mode ? 42.0f : 75.0f) * scale;
   const float caliper_dist = (low_memory_mode ? 26.0f : 45.0f) * scale;
 #endif
 
@@ -139,13 +139,13 @@ GuestCarLodDecision select_guest_car_lod_tier(bool is_guest, bool force_max_lod,
   const float eff_far_lod = force_max_lod ? std::max(far_lod_d, 90.0f) : far_lod_d;
   const float eff_mid = force_max_lod ? std::max(mid_dist, 110.0f) : mid_dist;
   const float eff_far = force_max_lod ? std::max(far_dist, 190.0f) : far_dist;
-  const float eff_interior = force_max_lod ? 65.0f : interior_dist;
+  const float eff_interior = force_max_lod ? 90.0f : interior_dist;
   const float eff_caliper = force_max_lod ? 45.0f : caliper_dist;
 
   out.use_far_lod = has_far_draws && min_inst_d2 > eff_far_lod * eff_far_lod;
   out.lod_mid = min_inst_d2 > eff_mid * eff_mid;
   out.lod_far = min_inst_d2 > eff_far * eff_far;
-  out.skip_interior = is_guest && min_inst_d2 >= eff_interior * eff_interior;
+  out.skip_interior = is_guest && min_inst_d2 > eff_interior * eff_interior;
   out.skip_caliper = is_guest && min_inst_d2 > eff_caliper * eff_caliper;
   return out;
 }

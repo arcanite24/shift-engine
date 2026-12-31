@@ -1,4 +1,5 @@
 #include "render/particle_gpu_pool.h"
+#include "render/showroom_env_mips.h"
 #include "render/showroom_mirror_override.h"
 #include "render/showroom_mirror_pipes.h"
 #include "render/world_draw_grid.h"
@@ -1342,14 +1343,17 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
       (!low_memory_mode_ && reflection_rate_ >= 0.99f && reflection_rate_ <= 1.01f) ? 2.0f : reflection_rate_;
 #endif
   modern::ReflectionStep rstep{};
-  bool do_cubemap_render = false, do_prefilter = false;
-  uint32_t prefilter_first = 0, prefilter_count = 0;
+  bool do_cubemap_render = false, do_split_mipgen = false, do_prefilter = false;
+  uint32_t prefilter_first = 0, prefilter_count = 0, mipgen_face = 0;
 #ifdef __ANDROID__
   if (android_phase_split) {
+    // Stagger across mod-8 slots: 0=cubemap face render, 2=shadow LRU, 3=raw mipgen, 4=GGX prefilter, 1/5=GPU table.
     const uint64_t slot8 = world_frame_ & 7ull;
     if (slot8 == 0ull) {
       rstep = {true, uint32_t((world_frame_ >> 3) % 6ull), 1u, false};
       do_cubemap_render = true, dyn_env_pending_prefilter_face_ = int(rstep.first_face);
+    } else if (slot8 == 3ull && dyn_env_pending_prefilter_face_ >= 0) {
+      do_split_mipgen = true, mipgen_face = uint32_t(dyn_env_pending_prefilter_face_ % 6);
     } else if (slot8 == 4ull && dyn_env_pending_prefilter_face_ >= 0) {
       do_prefilter = true, prefilter_first = uint32_t(dyn_env_pending_prefilter_face_ % 6), prefilter_count = 1u;
       dyn_env_pending_prefilter_face_ = -1;
@@ -1387,7 +1391,7 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
   const uint32_t env_sz = dyn_env_size_;
   const uint32_t env_mips = std::min(dyn_env_mips_, kDynEnvMips);
   EnvRawMipCube raw_cube{};
-  if (do_cubemap_render || do_prefilter) {
+  if (do_cubemap_render || do_split_mipgen || do_prefilter) {
     std::lock_guard<std::mutex> lk(g_env_raw_mutex);
     auto it = g_env_raw_cubes.find(this);
     if (it != g_env_raw_cubes.end()) raw_cube = it->second;
@@ -1468,112 +1472,13 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
 
       record_offscreen_view(cmd, dyn_env_faces_[f], dyn_env_depth_.view, env_sz, env_sz, vf, true, 0u, 0u, 0u, 0u, true,
                             &env_draws_);
-
-      if (have_raw_mips) {
-        VkImageMemoryBarrier2 cp_pre[2]{};
-        cp_pre[0] = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-        cp_pre[0].srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-        cp_pre[0].srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
-        cp_pre[0].dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-        cp_pre[0].dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
-        cp_pre[0].oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        cp_pre[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        cp_pre[0].srcQueueFamilyIndex = cp_pre[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        cp_pre[0].image = dyn_env_.image;
-        cp_pre[0].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, f, 1u};
-
-        cp_pre[1] = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-        cp_pre[1].srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-        cp_pre[1].srcAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-        cp_pre[1].dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-        cp_pre[1].dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-        cp_pre[1].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        cp_pre[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        cp_pre[1].srcQueueFamilyIndex = cp_pre[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        cp_pre[1].image = raw_cube.image;
-        cp_pre[1].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, f, 1u};
-
-        VkDependencyInfo cp_dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-        cp_dep.imageMemoryBarrierCount = 2;
-        cp_dep.pImageMemoryBarriers = cp_pre;
-        vkCmdPipelineBarrier2(cmd, &cp_dep);
-
-        VkImageCopy ic{};
-        ic.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, f, 1u};
-        ic.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, f, 1u};
-        ic.extent = {env_sz, env_sz, 1u};
-        vkCmdCopyImage(cmd, dyn_env_.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, raw_cube.image,
-                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &ic);
-
-        b.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-        b.srcAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
-        b.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-        b.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-        b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        vkCmdPipelineBarrier2(cmd, &dep);
-
-        uint32_t src_w = env_sz;
-        for (uint32_t m = 1; m < env_mips; ++m) {
-          const uint32_t dst_w = std::max(1u, src_w / 2u);
-          VkImageMemoryBarrier2 mb[2]{};
-          mb[0] = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-          mb[0].srcStageMask = (m == 1u) ? VK_PIPELINE_STAGE_2_COPY_BIT : VK_PIPELINE_STAGE_2_BLIT_BIT;
-          mb[0].srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-          mb[0].dstStageMask = VK_PIPELINE_STAGE_2_BLIT_BIT;
-          mb[0].dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
-          mb[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-          mb[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-          mb[0].srcQueueFamilyIndex = mb[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-          mb[0].image = raw_cube.image;
-          mb[0].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, m - 1u, 1u, f, 1u};
-
-          mb[1] = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-          mb[1].srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-          mb[1].srcAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-          mb[1].dstStageMask = VK_PIPELINE_STAGE_2_BLIT_BIT;
-          mb[1].dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-          mb[1].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-          mb[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-          mb[1].srcQueueFamilyIndex = mb[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-          mb[1].image = raw_cube.image;
-          mb[1].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, m, 1u, f, 1u};
-
-          VkDependencyInfo mdep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-          mdep.imageMemoryBarrierCount = 2;
-          mdep.pImageMemoryBarriers = mb;
-          vkCmdPipelineBarrier2(cmd, &mdep);
-
-          VkImageBlit blit{};
-          blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, m - 1u, f, 1u};
-          blit.srcOffsets[1] = {int32_t(src_w), int32_t(src_w), 1};
-          blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, m, f, 1u};
-          blit.dstOffsets[1] = {int32_t(dst_w), int32_t(dst_w), 1};
-          vkCmdBlitImage(cmd, raw_cube.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, raw_cube.image,
-                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
-          src_w = dst_w;
-        }
-        VkImageMemoryBarrier2 fin[2]{};
-        fin[0] = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-        fin[0].srcStageMask = VK_PIPELINE_STAGE_2_BLIT_BIT;
-        fin[0].srcAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
-        fin[0].dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-        fin[0].dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-        fin[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        fin[0].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        fin[0].srcQueueFamilyIndex = fin[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        fin[0].image = raw_cube.image;
-        fin[0].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, env_mips - 1u, f, 1u};
-
-        fin[1] = fin[0];
-        fin[1].srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-        fin[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        fin[1].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, env_mips - 1u, 1u, f, 1u};
-
-        VkDependencyInfo fdep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-        fdep.imageMemoryBarrierCount = 2;
-        fdep.pImageMemoryBarriers = fin;
-        vkCmdPipelineBarrier2(cmd, &fdep);
+#ifdef __ANDROID__
+      const bool inline_mips = have_raw_mips && !android_phase_split;
+#else
+      const bool inline_mips = have_raw_mips;
+#endif
+      if (inline_mips) {
+        env_mips::build_raw_cube_face_mips(cmd, dyn_env_.image, raw_cube.image, env_sz, env_mips, f, true);
       } else {
         b.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
         b.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
@@ -1586,6 +1491,9 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
     }
     r_.mark(cmd, "env_cubemap");
     dyn_env_initialized_ = true;
+  }
+  if (do_split_mipgen && have_raw_mips) {
+    env_mips::build_raw_cube_face_mips(cmd, dyn_env_.image, raw_cube.image, env_sz, env_mips, mipgen_face, false);
   }
 
   // Pass B: Cross-face GGX Filtered Importance Sampling prefilter for mips 1..env_mips-1.

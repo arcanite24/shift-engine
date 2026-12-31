@@ -221,6 +221,8 @@ class IWorldBackend {
                                   ft360::WorldTexture& /*out*/, std::string* /*error*/ = nullptr) const {
     return false;
   }
+  virtual void read_world_textures_batched(std::span<const std::pair<uint32_t, std::string_view>> reqs,
+                                           std::vector<ft360::WorldTexture>& out, std::vector<uint8_t>& out_ok) const;
   virtual float floor_y() const { return 0.0f; }
   virtual uint64_t visual_generation() const { return 0; }
   virtual bool update_visual_stream(double /*focus_x*/, double /*focus_z*/, double /*radius_m*/) { return false; }
@@ -269,6 +271,8 @@ class OpenWorldBackend final : public IWorldBackend {
   std::span<const ft360::CrowdSpectator> crowd_instances() const override { return crowd_.spectators; }
   bool read_world_texture(uint32_t tex_record_id, std::string_view member_hint, ft360::WorldTexture& out,
                           std::string* error = nullptr) const override;
+  void read_world_textures_batched(std::span<const std::pair<uint32_t, std::string_view>> reqs,
+                                   std::vector<ft360::WorldTexture>& out, std::vector<uint8_t>& out_ok) const override;
   float floor_y() const override { return floor_y_; }
   uint64_t visual_generation() const override { return visual_generation_; }
   bool update_visual_stream(double focus_x, double focus_z, double radius_m) override;
@@ -357,6 +361,8 @@ class CircuitTrackBackend final : public IWorldBackend {
   std::span<const ft360::CrowdSpectator> crowd_instances() const override { return crowd_.spectators; }
   bool read_world_texture(uint32_t tex_record_id, std::string_view member_hint, ft360::WorldTexture& out,
                           std::string* error = nullptr) const override;
+  void read_world_textures_batched(std::span<const std::pair<uint32_t, std::string_view>> reqs,
+                                   std::vector<ft360::WorldTexture>& out, std::vector<uint8_t>& out_ok) const override;
   float floor_y() const override { return floor_y_; }
   std::string summary() const override;
   const ft360::ColIndex& col_index() const { return col_index_; }

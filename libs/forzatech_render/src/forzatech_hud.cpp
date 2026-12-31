@@ -162,7 +162,7 @@ void draw_minimap_markers(carview::ui::List& list, const carview::DrivingMinimap
       if (sheets.has_sheet && b.kind <= 2u) {
         const float hs = 5.5f * s * sc;
         const uint32_t col =
-            b.color_rgba ? b.color_rgba : ((b.kind == 0u) ? rgba(96, 98, 102, 220) : rgba(100, 0, 249, 250));
+            b.color_rgba ? b.color_rgba : ((b.kind == 0u) ? rgba(96, 98, 102, 220) : rgba(249, 0, 100, 255));
         list.image(p[0] - hs, p[1] - hs, p[0] + hs, p[1] + hs, sheets.cell(5, 3), col);
       } else if (b.kind == 3u) {
         draw_minimap_poi_icon(list, sheets, p[0], p[1], sc, s, b.poi_icon_id, b.color_rgba, b.is_new != 0u,

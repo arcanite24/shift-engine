@@ -83,8 +83,8 @@ void Showroom::set_world_overlay(std::span<const WorldVertex> triangles) {
     return;
   }
 
-  constexpr float kLiftDropM = 0.045f;      // 0.08 m -> ~0.035 m (~3.5 cm) crown-safe hover above asphalt
-  constexpr double kChevronPitchM = 2.6;    // matches world_frag.glsl kChevronPitch
+  constexpr float kLiftDropM = 0.045f;    // 0.08 m -> ~0.035 m (~3.5 cm) crown-safe hover above asphalt
+  constexpr double kChevronPitchM = 2.6;  // matches world_frag.glsl kChevronPitch
   constexpr double kWrapPeriodM = kChevronPitchM * 100.0;
 
   const size_t quad_count = tri_n / 6;
@@ -342,7 +342,8 @@ void Showroom::write_frame_ubo(MappedRing& ring, uint32_t slot, const ShowroomFr
   copy.cockpit_mfd_ext[3] = std::clamp(lamp_vectors_.dynamic_lights_2[0], 0.0f, 1.0f);
   copy.env_basis_y[3] = wind_dir_[0], copy.env_basis_z[3] = wind_dir_[1];
   sync_nextgen_frame_uniforms(this, copy, r_.graphics_settings().nextgen, hub_room_active_ || sky_hidden_,
-                              tunnel_blend_, world_origin_, world_transform_, &lamp_vectors_);
+                              tunnel_blend_, world_origin_, world_transform_, &lamp_vectors_,
+                              tod_active_ ? (tod_state_.is_moon ? -0.35f : tod_state_.sun_object_dir[1]) : -2.0f);
   for (int r = 0; r < 3; ++r) {
     for (int k = 0; k < 4; ++k) {
       copy.region_two_tone[r][k] = region_two_tone_[r][k];
@@ -360,8 +361,7 @@ void Showroom::write_frame_set(VkDescriptorSet dst, uint32_t slot, VkBuffer ubo_
   VkDescriptorImageInfo cube{cube_sampler ? cube_sampler : sampler_, cube_view,
                              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
   VkDescriptorImageInfo static_cube{sampler_, environment_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-  VkDescriptorImageInfo map{r_.shadow_sampler_, r_.shadow_map_.view,
-                            VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+  VkDescriptorImageInfo map{r_.shadow_sampler_, r_.shadow_map_.view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
   VkDescriptorImageInfo map_raw{r_.shadow_raw_sampler_, r_.shadow_map_.view,
                                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
   VkDescriptorImageInfo cookie{sampler_, cookie_view ? cookie_view : headlight_cookie_.view,
@@ -372,7 +372,8 @@ void Showroom::write_frame_set(VkDescriptorSet dst, uint32_t slot, VkBuffer ubo_
                             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
   VkDescriptorBufferInfo inst_buf{guest_ ? empty_inst_ssbo_.buffer : car_inst_buf_.buf.buffer, 0, VK_WHOLE_SIZE};
   VkDescriptorImageInfo dirt_p{sampler_, shared_dirt_pattern_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-  const VkImageView dm_view = (has_car_dirt_mask_ && car_dirt_mask_.view) ? car_dirt_mask_.view : shared_dirt_mask_.view;
+  const VkImageView dm_view =
+      (has_car_dirt_mask_ && car_dirt_mask_.view) ? car_dirt_mask_.view : shared_dirt_mask_.view;
   VkDescriptorImageInfo dirt_m{sampler_, dm_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
   VkDescriptorImageInfo gcrack{sampler_, shared_glass_crack_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
   VkWriteDescriptorSet writes[12]{};
@@ -445,13 +446,11 @@ void Showroom::update_frame(VkCommandBuffer /*cmd*/) {
   }
 }
 
-
 void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline glass, int pass_mode) {
   VkDeviceSize zero = 0;
   vkCmdBindVertexBuffers(cmd, 0, 1, &vertex_buffer_.buffer, &zero);
   vkCmdBindIndexBuffer(cmd, index_buffer_.buffer, 0, VK_INDEX_TYPE_UINT32);
-  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1, &frame_set_, 0,
-                          nullptr);
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1, &frame_set_, 0, nullptr);
   uint32_t bound_desc = UINT32_MAX;
   auto draw = [&](const Draw& d) {
     if (d.descriptor != bound_desc) {
@@ -469,8 +468,7 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
     // Cutout draws (grilles, badges, alpha-tested gauges) are excluded from the
     // vertex-only car Z-prepass so transparent holes never write solid depth;
     // draw them with depth-writing `opaque_cutout_` rather than `EQUAL`.
-    const VkPipeline cutout_pipe =
-        (opaque == glass) ? opaque : (opaque_cutout_ ? opaque_cutout_ : opaque);
+    const VkPipeline cutout_pipe = (opaque == glass) ? opaque : (opaque_cutout_ ? opaque_cutout_ : opaque);
     auto draw_needs_discard = [&](const Draw& d) -> bool {
       if (opaque == glass) return false;
       const uint32_t fl = uint32_t(std::lround(d.push.params[1]));
@@ -480,8 +478,8 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
     // In Drive mode, route standard player car draws through the lean `opaque_drive_` pipeline
     // (dead-code eliminates MFD/kMask/gauges/mirrors/Wood/Camo/Autoshow), falling back to full
     // `opaque_` only for gauges, MFD, cockpit mirrors, or Wood/Camo paint finishes.
-    const bool use_drive_lod1 =
-        have_drive_lod1_ && !force_max_lod_ && world_lit_ && !hub_room_active_ && !cockpit_camera_active_ && (opaque != glass);
+    const bool use_drive_lod1 = have_drive_lod1_ && !force_max_lod_ && world_lit_ && !hub_room_active_ &&
+                                !cockpit_camera_active_ && (opaque != glass);
     auto skip_lod = [&](const Draw& d) -> bool {
       return showroom_lod_group_skipped(d.lod_group, have_drive_lod1_, use_drive_lod1, cockpit_camera_active_);
     };
@@ -494,16 +492,14 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
                                ((uint32_t(std::max(frame_.rim_tint_dirt[3], 0.0f) + 0.5f) & 4u) == 0u);
     const VkPipeline drive_op_best =
         car_day_only
-            ? ((is_clean_body && opaque_drive_clean_)
-                   ? opaque_drive_clean_
-                   : (opaque_drive_day_ ? opaque_drive_day_ : opaque_drive_))
+            ? ((is_clean_body && opaque_drive_clean_) ? opaque_drive_clean_
+                                                      : (opaque_drive_day_ ? opaque_drive_day_ : opaque_drive_))
             : ((is_clean_body && opaque_drive_night_clean_) ? opaque_drive_night_clean_ : opaque_drive_);
-    const VkPipeline drive_pipe =
-        (world_lit_ && !hub_room_active_ && opaque != glass)
-            ? ((opaque == opaque_after_z_ && opaque_drive_after_z_)
-                   ? opaque_drive_after_z_
-                   : ((opaque == opaque_ && drive_op_best) ? drive_op_best : opaque))
-            : opaque;
+    const VkPipeline drive_pipe = (world_lit_ && !hub_room_active_ && opaque != glass)
+                                      ? ((opaque == opaque_after_z_ && opaque_drive_after_z_)
+                                             ? opaque_drive_after_z_
+                                             : ((opaque == opaque_ && drive_op_best) ? drive_op_best : opaque))
+                                      : opaque;
     const bool paint_is_wood_or_camo = int(frame_.paint_finish[0] + 0.5f) >= 6;
     auto needs_full_opaque = [&](const Draw& d) -> bool {
       if (drive_pipe == opaque) return true;
@@ -528,9 +524,12 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
     auto set_car_vrs = [&](int want) {
       if (want == car_vrs) return;
       car_vrs = want;
-      if (want == 1) r_.apply_vrs(cmd);
-      else if (want == 2) r_.apply_vrs_2x1(cmd);
-      else r_.reset_vrs(cmd);
+      if (want == 1)
+        r_.apply_vrs(cmd);
+      else if (want == 2)
+        r_.apply_vrs_2x1(cmd);
+      else
+        r_.reset_vrs(cmd);
     };
     set_car_vrs(guest_ ? 1 : 0);  // keep hero player car exterior razor-sharp 1x1 + 4x MSAA
     bool any_cutout = false;
@@ -547,26 +546,26 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
           any_cutout = true;
           continue;
         }
-        const bool two_sided_cp = opaque != glass && cockpit_camera_active_ &&
-                                  (uint32_t(d.push.params[0] + 0.5f) == 4u || uint32_t(d.push.params[2] + 0.5f) == 30u);
-        const VkPipeline want_op = two_sided_cp ? opaque_ : (needs_full_opaque(d) ? opaque : drive_pipe);
+        const uint32_t d_kl = uint32_t(d.push.params[0] + 0.5f);
+        const uint32_t d_fl = uint32_t(std::lround(d.push.params[1]));
+        const uint32_t d_sm = uint32_t(std::max(d.push.params[2], 0.0f) + 0.5f);
+        const bool lean_cp_int =
+            opaque != glass && cockpit_camera_active_ && d_kl == 4u && ((d_fl & kFlagMirror) == 0u);
+        const VkPipeline cp_pipe = (car_day_only && opaque_cockpit_[1])
+                                       ? opaque_cockpit_[1]
+                                       : (opaque_cockpit_[0] ? opaque_cockpit_[0] : opaque_);
+        const bool two_sided_trim = opaque != glass && cockpit_camera_active_ && d_sm == 30u;
+        const VkPipeline want_op =
+            lean_cp_int ? cp_pipe : (two_sided_trim ? opaque_ : (needs_full_opaque(d) ? opaque : drive_pipe));
         if (want_op != bound_op) {
           vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound_op = want_op);
           car_vrs = -1;
         }
 #ifdef __ANDROID__
-        // In cockpit camera on mobile, dark matte dashboard/pillar/headliner plastics (kInterior,
-        // non-mirror, non-gauge) cover ~55% of the screen; on exterior chase view, dark matte rubber
-        // tyres (kTyre) and underbody/chassis (submat 18) carry no crisp specular lines: shade them
-        // at 2x2 VRS while keeping paint, chrome, carbon, rims, lamps, gauges, and glass razor-sharp 1x1.
-        const uint32_t d_kl = uint32_t(d.push.params[0] + 0.5f);
-        const uint32_t d_fl = uint32_t(std::lround(d.push.params[1]));
-        const uint32_t d_sm = uint32_t(std::max(d.push.params[2], 0.0f) + 0.5f);
-        const bool matte_cockpit_interior =
-            !guest_ && cockpit_camera_active_ && d_kl == 4u && ((d_fl & kFlagMirror) == 0u);
+        // Keep cockpit camera razor-sharp 1x1 without mid-pass VRS thrashing (lean opaque_cockpit_ cuts 90% GPRs);
+        // on exterior chase view, matte rubber tyres (kTyre) & underbody (submat 18) can use 2x2 VRS.
         const bool matte_ext_rubber = !guest_ && !cockpit_camera_active_ && (d_kl == 6u || d_kl == 4u || d_sm == 18u);
-        const bool matte_ext_trim = !guest_ && !cockpit_camera_active_ && (d_kl == 0u || d_kl == 1u);
-        set_car_vrs((guest_ || matte_cockpit_interior || matte_ext_rubber) ? 1 : (matte_ext_trim ? 2 : 0));
+        set_car_vrs((guest_ || matte_ext_rubber) ? 1 : 0);
 #else
         set_car_vrs(guest_ ? 1 : 0);
 #endif
@@ -598,7 +597,8 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
     return;
   }
   // Glass & blended blur_rim / fading static spokes last, far to near from the eye.
-  const bool use_drive_lod1_glass = have_drive_lod1_ && !force_max_lod_ && world_lit_ && !hub_room_active_ && !cockpit_camera_active_;
+  const bool use_drive_lod1_glass =
+      have_drive_lod1_ && !force_max_lod_ && world_lit_ && !hub_room_active_ && !cockpit_camera_active_;
   std::vector<const Draw*> sorted;
   for (const auto& d : draws_) {
     if (d.detached) continue;
@@ -663,8 +663,8 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
         if (weight <= 0.01f) return;
         if (desc != bound_desc) {
           bound_desc = desc;
-          vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 1, 1,
-                                  &material_sets_[desc], 0, nullptr);
+          vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 1, 1, &material_sets_[desc],
+                                  0, nullptr);
         }
         ShowroomPush push = d->push;
         push.tint[3] = weight;
@@ -686,7 +686,6 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
     }
   }
 }
-
 
 void Showroom::set_instances(std::vector<Instance> list) {
   instances_ = std::move(list);
@@ -789,7 +788,7 @@ void Showroom::record_contact_shadows(VkCommandBuffer cmd) {
       }
     }
 
-    float local[16] = {hx, hx * tilt_x, 0, 0,  0, 1, 0, 0,  0, hz * tilt_z, hz, 0,  cx, cy, cz, 1};
+    float local[16] = {hx, hx * tilt_x, 0, 0, 0, 1, 0, 0, 0, hz * tilt_z, hz, 0, cx, cy, cz, 1};
     ContactShadowPush push{};
     if (car_model) {
       multiply(car_model, local, push.model);
@@ -847,7 +846,8 @@ void Showroom::record_z_prepass(VkCommandBuffer cmd) {
       gpu_world_->record_z_prepass(cmd, dp);
     } else if (world_z_prepass_) {
       world_bind_buffers(cmd, false);
-      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 1, &frame_set_, 0, nullptr);
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 1, &frame_set_, 0,
+                              nullptr);
       vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_z_prepass_);
       vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f);
       float clip[16];
@@ -891,7 +891,8 @@ void Showroom::record_z_prepass(VkCommandBuffer cmd) {
     vkCmdBindIndexBuffer(cmd, index_buffer_.buffer, 0, VK_INDEX_TYPE_UINT32);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1, &frame_set_, 0, nullptr);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, car_z_prepass_);
-    const bool use_drive_lod1_z = have_drive_lod1_ && !force_max_lod_ && world_lit_ && !hub_room_active_ && !cockpit_camera_active_;
+    const bool use_drive_lod1_z =
+        have_drive_lod1_ && !force_max_lod_ && world_lit_ && !hub_room_active_ && !cockpit_camera_active_;
     const bool cull_ext_cockpit_z = !cockpit_camera_active_ && world_lit_ && !hub_room_active_;
     for (const auto& d : draws_) {
       if (d.glass || d.detached || d.is_blur_rim) continue;
@@ -1090,10 +1091,10 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
             const bool fading_spoke = d.is_static_spoke && d.push.params[3] > 0.35f;
             const bool in_glass_pass = d.glass || fading_spoke;
             if (in_glass_pass != (pass == 1)) continue;
-            if (d.cockpit_role >= 1) continue;
+            if (d.cockpit_role >= 1 || d.lod_group == kLodGroupCockpitOnly) continue;
             const uint32_t kl = uint32_t(d.push.params[0] + 0.5f);
             if (g->guest_ && kl == 5u) continue;  // kGauge never legible on opponent/traffic cars
-            if ((lod_mid || skip_guest_interior) && kl == 4u) continue;  // kInterior
+            if ((lod_far || skip_guest_interior) && kl == 4u) continue;  // kInterior
             if ((lod_mid || skip_guest_caliper) && kl == 8u) continue;   // kCaliper
             if (lod_far && d.glass && d.is_cover) continue;
 #if defined(__ANDROID__) || defined(__APPLE__)
@@ -1116,8 +1117,10 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
               // CAR-09: Smooth cross-fade across wheel0..3.xds blur tiers for instanced cars too.
               if (bound_p != glass_) {
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound_p = glass_);
-                if (lod_mid) r_.apply_vrs(cmd);
-                else r_.reset_vrs(cmd);
+                if (lod_mid)
+                  r_.apply_vrs(cmd);
+                else
+                  r_.reset_vrs(cmd);
               }
               const float wblur = std::clamp(d.push.params[3], 0.0f, 1.0f);
               const float tf = wblur * 3.0f;
@@ -1180,12 +1183,10 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
               VkPipeline want = pass ? glass_ : (needs_discard ? op_cutout_pipe : op_pipe);
               if (bound_p != want) {
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound_p = want);
-#ifdef __ANDROID__
-                r_.apply_vrs(cmd);
-#else
-                if (!pass || lod_mid) r_.apply_vrs(cmd);
-                else r_.reset_vrs(cmd);
-#endif
+                if (!pass || lod_mid)
+                  r_.apply_vrs(cmd);
+                else
+                  r_.reset_vrs(cmd);
               }
               vkCmdPushConstants(cmd, pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                                  sizeof(ShowroomPush), &push);
@@ -1207,11 +1208,11 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
         const uint32_t inst_slot = slot_base + grp_offset + solid_count + fi;
         for (const auto& d : inst_draws) {
           if (d.detached || d.is_blur_rim) continue;
-          if (d.cockpit_role >= 1) continue;
+          if (d.cockpit_role >= 1 || d.lod_group == kLodGroupCockpitOnly) continue;
           if (d.glass && d.is_cover) continue;
           const uint32_t kl = uint32_t(d.push.params[0] + 0.5f);
           if (g->guest_ && kl == 5u) continue;
-          if ((lod_mid || skip_guest_interior) && kl == 4u) continue;
+          if ((lod_far || skip_guest_interior) && kl == 4u) continue;
           if ((lod_mid || skip_guest_caliper) && kl == 8u) continue;
           ShowroomPush push = d.push;
           uint32_t flags = uint32_t(push.params[1]) | kFlagInstanced;
@@ -1232,15 +1233,13 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
   }
 }
 
-
 void Showroom::record_instance(VkCommandBuffer cmd, const float m[16], const drive::LampShaderVectors* lamps) {
   if (draws_.empty() || material_sets_.empty()) return;
   const drive::LampShaderVectors& active_lamps = lamps ? *lamps : lamp_vectors_;
   VkDeviceSize zero = 0;
   vkCmdBindVertexBuffers(cmd, 0, 1, &vertex_buffer_.buffer, &zero);
   vkCmdBindIndexBuffer(cmd, index_buffer_.buffer, 0, VK_INDEX_TYPE_UINT32);
-  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1, &frame_set_, 0,
-                          nullptr);
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1, &frame_set_, 0, nullptr);
   for (int pass = 0; pass < 2; ++pass) {
     VkPipeline bound_p = VK_NULL_HANDLE;
     for (const auto& d : draws_) {
@@ -1307,7 +1306,7 @@ void Showroom::record_instance_offscreen(VkCommandBuffer cmd, VkPipeline car_opa
       if (d.cockpit_role >= 0) continue;
       if (pass == 1 && d.is_cover) continue;
       const uint32_t kl = uint32_t(d.push.params[0] + 0.5f);
-      if (kl == 4u || kl == 5u || kl == 8u) continue;  // kInterior, kGauge, kCaliper
+      if (kl == 5u || kl == 8u) continue;  // kGauge, kCaliper
       ShowroomPush push = d.push;
       multiply(m, d.push.model, push.model);
       if (d.lamp_channel != drive::LampChannel::kNone) {
@@ -1376,7 +1375,6 @@ void Showroom::record_player_mirror_rear(VkCommandBuffer cmd, VkPipeline car_opa
   }
 }
 
-
 void Showroom::set_world_transform(const float transform[16]) {
   std::memcpy(world_transform_, transform, sizeof world_transform_);
 }
@@ -1386,7 +1384,6 @@ void Showroom::set_world_light(const float sun[3], const float up[3], float expo
   world_up_[3] = exposure;
   world_lit_ = true;
 }
-
 
 void Showroom::record_world(VkCommandBuffer cmd) {
   record_world_opaque(cmd);
@@ -1402,14 +1399,17 @@ void Showroom::record_world_opaque(VkCommandBuffer cmd) {
   if (world_draws_.empty() || material_sets_.empty()) return;
   world_bind_buffers(cmd, false);
   if (world_textured_) {
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 1, &frame_set_, 0, nullptr);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 1, &frame_set_, 0,
+                            nullptr);
     world_stats_ = {};
     float swap = 2.0f;
     if (fading_on_) {
       const double t =
           std::chrono::duration<double>(std::chrono::steady_clock::now() - fade_start_).count() / swap_fade_seconds_;
-      if (t >= 1.0) drop_fading_world(false);
-      else swap = float(std::max(t, 0.0));
+      if (t >= 1.0)
+        drop_fading_world(false);
+      else
+        swap = float(std::max(t, 0.0));
     }
     current_world_swap_ = swap;
     if (arena_on() && gpu_world_->table_rows() > 0) {
@@ -1449,8 +1449,7 @@ void Showroom::record_world_opaque(VkCommandBuffer cmd) {
     return;
   }
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1, &frame_set_, 0, nullptr);
-  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 1, 1, &material_sets_[0], 0,
-                          nullptr);
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 1, 1, &material_sets_[0], 0, nullptr);
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, opaque_);
   r_.apply_vrs(cmd);
   for (const auto& d : world_draws_) {
@@ -1514,7 +1513,8 @@ void Showroom::record_world_blended(VkCommandBuffer cmd) {
 std::array<float, 3> Showroom::eye_in_scenery(const float transform[16]) const {
   const float e[3] = {frame_.eye[0] - transform[12], frame_.eye[1] - transform[13], frame_.eye[2] - transform[14]};
   std::array<float, 3> out{};
-  for (int c = 0; c < 3; ++c) out[size_t(c)] = transform[c * 4 + 0] * e[0] + transform[c * 4 + 1] * e[1] + transform[c * 4 + 2] * e[2];
+  for (int c = 0; c < 3; ++c)
+    out[size_t(c)] = transform[c * 4 + 0] * e[0] + transform[c * 4 + 1] * e[1] + transform[c * 4 + 2] * e[2];
   return out;
 }
 
@@ -1579,15 +1579,16 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
     const bool swap_dither = (swap < 1.5f || swap > 2.5f);
     const bool use_cpu_fast_list = (!outgoing && &draws == &world_draws_);
     if (use_cpu_fast_list &&
-        (!world_cpu_list_valid_ || world_cpu_list_gen_ != world_generation_ ||
-         world_cpu_list_count_ != draws.size())) {
+        (!world_cpu_list_valid_ || world_cpu_list_gen_ != world_generation_ || world_cpu_list_count_ != draws.size())) {
       world_cpu_opaque_indices_.clear();
       world_cpu_blended_indices_.clear();
       for (uint32_t di = 0; di < uint32_t(draws.size()); ++di) {
         const auto& d = draws[di];
         if (d.gpu) continue;
-        if (d.blend < 2) world_cpu_opaque_indices_.push_back(di);
-        else world_cpu_blended_indices_.push_back(di);
+        if (d.blend < 2)
+          world_cpu_opaque_indices_.push_back(di);
+        else
+          world_cpu_blended_indices_.push_back(di);
       }
       world_cpu_list_gen_ = world_generation_;
       world_cpu_list_count_ = draws.size();
@@ -1668,8 +1669,8 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
 #if defined(__ANDROID__) || defined(__APPLE__)
             // Cull tiny roadside clutter (< 1.1 m beyond 85 m, < 1.8 m beyond 135 m) on mobile/Apple Silicon.
             if (dmin2 > 85.0f * 85.0f) {
-              const float ex = std::max({d.box_max[0] - d.box_min[0], d.box_max[1] - d.box_min[1],
-                                         d.box_max[2] - d.box_min[2]});
+              const float ex =
+                  std::max({d.box_max[0] - d.box_min[0], d.box_max[1] - d.box_min[1], d.box_max[2] - d.box_min[2]});
               if (ex < 1.1f || (dmin2 > 135.0f * 135.0f && ex < 1.8f)) {
                 ++world_stats_.culled;
                 return;
@@ -1689,8 +1690,7 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
       const bool sky = draw_fl == 2;
       if (sky && sky_ready_ && !sky_hidden_) return;
       // Cache VkDescriptorSet per draw by world_sets_gen_ (and world_upload_gen_ while incomplete).
-      if (d.cached_set_gen != world_sets_gen_ ||
-          (d.cached_incomplete && d.cached_upload_gen != world_upload_gen_)) {
+      if (d.cached_set_gen != world_sets_gen_ || (d.cached_incomplete && d.cached_upload_gen != world_upload_gen_)) {
         VkDescriptorSet resolved = d.texture != kNoWorldTexture ? world_set(d.texture) : VK_NULL_HANDLE;
         uint8_t fallback = 0;
         uint8_t incomplete = (d.texture != kNoWorldTexture && !resolved) ? 1u : 0u;
@@ -1880,9 +1880,7 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
         bool world_day_only = world_frame_day_only;
         if (!world_day_only && !world_in_hub) {
           const float d2_eye = cached_dist2(di, d);
-          const float hl_lim = (d.blend == 1)
-                                   ? 42.0f
-                                   : ((lamp_vectors_.dynamic_lights_2[1] > 0.5f) ? 125.0f : 75.0f);
+          const float hl_lim = (d.blend == 1) ? 42.0f : ((lamp_vectors_.dynamic_lights_2[1] > 0.5f) ? 125.0f : 75.0f);
           const float hl_lim2 = hl_lim * hl_lim;
           world_day_only = (!world_has_hl || d2_eye > hl_lim2) && (!world_has_dyn || d2_eye > world_max_dyn_r2);
         }
@@ -1897,21 +1895,14 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
             ((draw_fl & 32u) != 0u && (draw_fl & 262144u) == 0u && world_billboard_)
                 ? world_billboard_
                 : ((world_day_only && world_coverage_day_) ? world_coverage_day_ : world_coverage_);
-        const VkPipeline alpha_pipe =
-            (world_day_only && world_alpha_day_) ? world_alpha_day_ : world_alpha_;
-        const VkPipeline pipeline =
-            d.blend >= 2 ? (((draw_fl & 32768u) != 0u && world_water_) ? world_water_ : alpha_pipe)
-                         : d.blend == 1 ? cov_pipe
-                                        : op_pipe;
-        if (pipeline != bound) {
-          vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound = pipeline);
-          bias = -1;
-          vrs_state = -1;
-        }
-        // Apply 2x2 VRS on solid opaque world, water, non-decal road shoulder blends, and
-        // distant dithered opaque props. Keep close/mid alpha-to-coverage cutouts & tree
-        // billboards at full 1x1 shading rate; only distant cutouts (> 65 m, sub-pixel leaves)
-        // step to horizontal 2x1 VRS (never 2x2 blocks).
+        const VkPipeline alpha_pipe = (world_day_only && world_alpha_day_) ? world_alpha_day_ : world_alpha_;
+        const VkPipeline pipeline = d.blend >= 2
+                                        ? (((draw_fl & 32768u) != 0u && world_water_) ? world_water_ : alpha_pipe)
+                                    : d.blend == 1 ? cov_pipe
+                                                   : op_pipe;
+        if (pipeline != bound)
+          vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound = pipeline), bias = -1, vrs_state = -1;
+        // Apply 2x2 VRS on solid opaque world, water, non-decal road shoulder blends, and distant dithered props.
         int want_vrs = 0;
         if (d.blend == 0 && !needs_dither) {
           want_vrs = 1;
@@ -1936,16 +1927,20 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
 #endif
         if (want_vrs != vrs_state) {
           vrs_state = want_vrs;
-          if (want_vrs == 1) r_.apply_vrs(cmd);
-          else if (want_vrs == 2) r_.apply_vrs_2x1(cmd);
-          else r_.reset_vrs(cmd);
+          if (want_vrs == 1)
+            r_.apply_vrs(cmd);
+          else if (want_vrs == 2)
+            r_.apply_vrs_2x1(cmd);
+          else
+            r_.reset_vrs(cmd);
         }
         // Decals and road paint: pulled towards the eye by a few float ulps
         // and the slope (ours; the sign follows the depth direction).
         if (int(d.decal) != bias) {
           bias = d.decal;
           const float sign = r_.reverse_z() ? 1.0f : -1.0f;
-          vkCmdSetDepthBias(cmd, d.decal ? sign * kDecalBiasConstant : 0.0f, 0.0f, d.decal ? sign * kDecalBiasSlope : 0.0f);
+          vkCmdSetDepthBias(cmd, d.decal ? sign * kDecalBiasConstant : 0.0f, 0.0f,
+                            d.decal ? sign * kDecalBiasSlope : 0.0f);
         }
         VkDescriptorSet set = d.cached_set;
         ShowroomPush push = d.push;
@@ -1980,8 +1975,8 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
           }
         }
         if (set != bound_set)
-          vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 1, 1, &(bound_set = set),
-                                  0, nullptr);
+          vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 1, 1,
+                                  &(bound_set = set), 0, nullptr);
         if (d.blend == 1 && r_.samples_ == VK_SAMPLE_COUNT_1_BIT) push.params[1] = float(push_fl | 64u);
         world_draw_model(d, transform, push.model);
         std::memcpy(push.uv0, world_sun_, sizeof push.uv0);
@@ -2000,6 +1995,5 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
     if (group >= 0 && group < 99) r_.mark(cmd, kGroup[std::min(group, 2)]);
   }
 }
-
 
 }  // namespace carview

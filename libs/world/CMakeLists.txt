@@ -39,6 +39,7 @@ add_library(shift_world STATIC
   src/world_demand.cpp
   src/collision_residency.cpp
   src/world_bundle_textures.cpp
+  src/world_texture_batch_io.cpp
   src/fm3_stx_bundle.cpp
   src/fm3_material_resolve.cpp
   src/fh2_material_resolve.cpp

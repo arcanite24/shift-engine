@@ -25,7 +25,10 @@ bool audit_minimap_sources(const std::string& dm_h, const std::string& dm_cpp, c
   };
   auto check_dm_cpp = [&](const std::string& s) {
     if (s.find("106.0f / 112.0f") != std::string::npos) return fail("minimap_stale_ppm_shrinkage");
-    if (s.find("unproject_radar(px, py, wx, wz)") == std::string::npos) return fail("minimap_ellipse_stale_proj");
+    if (s.find("unproject_radar(px, py, wx, wz)") == std::string::npos &&
+        s.find("const double rgt_scale = w_clip / kMinimapCotHalfFov;") == std::string::npos) {
+      return fail("minimap_ellipse_stale_proj");
+    }
     if (s.find("{14, 72, 24, 210}") != std::string::npos) return fail("minimap_invented_route_casing");
     if (s.find("outer * 0.22f") == std::string::npos) return fail("minimap_feather_width_mismatch");
     if (s.find("double(size_) / 256.0") == std::string::npos) return fail("minimap_feather_not_res_scaled");

@@ -669,8 +669,10 @@ void ShiftFixedFuncUiExecutor::exec_upload_rgba_cmd(VkCommandBuffer cmd, uint32_
 void ShiftFixedFuncUiExecutor::exec_custom_cmd(VkCommandBuffer cmd, PassState& ps, uint32_t target_w, uint32_t target_h,
                                                uint32_t opcode, const uint8_t* rec, uint32_t rec_bytes,
                                                std::string* error) {
-  const uint32_t pw = ps.width ? ps.width : target_w;
-  const uint32_t ph = ps.height ? ps.height : target_h;
+  // Always report logical UI4 canvas dimensions (not scaled physical swapchain/RTT pixels)
+  // so custom map/movie renderers stay locked to guest 1280x720 UV coordinates across frames.
+  const uint32_t pw = ps.canvas_w ? ps.canvas_w : target_w;
+  const uint32_t ph = ps.canvas_h ? ps.canvas_h : target_h;
   if (opcode == SHIFT_UI4_CMD_CUSTOM_MAP && rec_bytes >= sizeof(ShiftUi4CmdCustomMap)) {
     const PassState saved = ps;
     end_active_pass(cmd, ps);

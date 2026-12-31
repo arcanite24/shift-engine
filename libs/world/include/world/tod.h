@@ -406,7 +406,7 @@ struct VignetteTemplate {
   float scale_y = 1.0f;
   float power = 2.0f;
   float color[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-  float min_intensity = 0.25f;
+  float min_intensity = 0.0f;
   float max_intensity = 1.0f;
 };
 
