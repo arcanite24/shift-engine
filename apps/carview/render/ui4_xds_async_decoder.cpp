@@ -4,6 +4,9 @@
 #include <algorithm>
 #include <array>
 #include <utility>
+#ifdef __ANDROID__
+#include <sys/resource.h>
+#endif
 
 #include "shift/core/string_utils.h"
 #include "shift/vfs/vfs.h"
@@ -194,6 +197,9 @@ Ui4DecodedXdsResult Ui4XdsAsyncDecoder::decode_one(const std::string& norm, std:
 }
 
 void Ui4XdsAsyncDecoder::worker_loop() {
+#ifdef __ANDROID__
+  setpriority(PRIO_PROCESS, 0, 10);
+#endif
   std::vector<ZipMount> zips;
   bool zips_checked = false;
   // Pre-open media/ui texture archives off the submission thread so the first .xds miss never stalls.

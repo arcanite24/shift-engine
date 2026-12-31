@@ -1,4 +1,5 @@
 // Borrowed-VkDevice 2D UI rendering pass (inline inside record_post or standalone pass).
+#include "borrowed_gpu_timing.h"
 #include "borrowed_renderer.h"
 #include "render/ui4_ff_executor.h"
 #include "renderer_internal.h"
@@ -464,21 +465,38 @@ bool BorrowedVulkanBridge::init_ui4_ff_executor(Renderer& r, ShiftFixedFuncUiExe
   }
   const auto hooks = get_borrowed_queue_hooks(&r);
   exec.set_queue_lock_hooks({hooks.user, hooks.lock, hooks.unlock});
-  // Keep UI4 on its own private VkPipelineCache so concurrent Phase-2 vkMergePipelineCaches /
-  // vkGetPipelineCacheData on r.pipeline_cache_ never violates Vulkan external-sync rules.
+  // Keep UI4 on its own private VkPipelineCache backed by a sibling cache file so
+  // concurrent Phase-2 vkMergePipelineCaches on r.pipeline_cache_ never violates external-sync
+  // rules and warm runs skip 20-325 ms UI4/World Map vkCreateGraphicsPipelines stalls on Adreno.
   if (!ui4_cache) {
-    VkPipelineCacheCreateInfo pci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
-    (void)vkCreatePipelineCache(r.device_, &pci, nullptr, &ui4_cache);
+    std::filesystem::path ui4_cache_path;
+    if (!r.options_.pipeline_cache_path.empty()) {
+      ui4_cache_path = r.options_.pipeline_cache_path;
+      ui4_cache_path.replace_filename("shift_forzatech_ui4_vk_cache.bin");
+    }
+    (void)borrowed_timing::create_pipeline_cache_from_disk(r.device_, ui4_cache_path, ui4_cache);
   }
   exec.set_pipeline_cache(ui4_cache);
   const char* oracle_dir = std::getenv("SHIFT_UI4_ORACLE_DUMP_DIR");
   exec.set_async_xds_decode(oracle_dir == nullptr || oracle_dir[0] == '\0');
   exec.prewarm_common_pipelines(VK_FORMAT_A2B10G10R10_UNORM_PACK32);
+  if (ui4_cache && !r.options_.pipeline_cache_path.empty()) {
+    std::filesystem::path ui4_cache_path = r.options_.pipeline_cache_path;
+    ui4_cache_path.replace_filename("shift_forzatech_ui4_vk_cache.bin");
+    borrowed_timing::save_pipeline_cache_to_disk(r.device_, ui4_cache, ui4_cache_path);
+  }
   return true;
 }
 
 void BorrowedVulkanBridge::destroy_ui4_pipeline_cache(Renderer& r, VkPipelineCache& ui4_cache) {
-  if (ui4_cache && r.device_) vkDestroyPipelineCache(r.device_, ui4_cache, nullptr);
+  if (ui4_cache && r.device_) {
+    if (!r.options_.pipeline_cache_path.empty()) {
+      std::filesystem::path ui4_cache_path = r.options_.pipeline_cache_path;
+      ui4_cache_path.replace_filename("shift_forzatech_ui4_vk_cache.bin");
+      borrowed_timing::save_pipeline_cache_to_disk(r.device_, ui4_cache, ui4_cache_path);
+    }
+    vkDestroyPipelineCache(r.device_, ui4_cache, nullptr);
+  }
   ui4_cache = VK_NULL_HANDLE;
 }
 

@@ -160,4 +160,21 @@ inline size_t create_pipeline_cache_from_disk(VkDevice dev, const std::filesyste
   return cache_bytes.size();
 }
 
+inline void save_pipeline_cache_to_disk(VkDevice dev, VkPipelineCache cache, const std::filesystem::path& path) {
+  if (!dev || !cache || path.empty()) return;
+  size_t bytes = 0u;
+  if (vkGetPipelineCacheData(dev, cache, &bytes, nullptr) != VK_SUCCESS || bytes == 0u) return;
+  std::vector<uint8_t> data(bytes);
+  if (vkGetPipelineCacheData(dev, cache, &bytes, data.data()) != VK_SUCCESS || bytes == 0u) return;
+  std::error_code ec;
+  if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
+  std::filesystem::path tmp = path;
+  tmp += ".tmp";
+  std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+  if (!out || !out.write(reinterpret_cast<const char*>(data.data()), std::streamsize(bytes))) return;
+  out.close();
+  std::filesystem::rename(tmp, path, ec);
+  if (ec) std::filesystem::remove(tmp, ec);
+}
+
 }  // namespace carview::borrowed_timing

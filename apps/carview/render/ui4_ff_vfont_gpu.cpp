@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <mutex>
+#include <unordered_set>
 
 #include "render/ui4_ff_math.h"
 #include "shift/core/string_utils.h"
@@ -11,6 +13,17 @@
 
 namespace carview {
 namespace {
+
+std::mutex g_prewarm_vfonts_mu;
+std::unordered_map<std::string, Ui4VectorFont> g_prewarm_vfonts;
+
+bool lookup_prewarmed_vfont(const std::string& key, Ui4VectorFont& out) {
+  std::lock_guard<std::mutex> lk(g_prewarm_vfonts_mu);
+  auto it = g_prewarm_vfonts.find(key);
+  if (it == g_prewarm_vfonts.end()) return false;
+  out = it->second;
+  return true;
+}
 
 std::array<float, 4> decode_text_argb(uint32_t argb, bool gamma2_encode, bool use_xenos_pwl = true) {
   auto c = ui4_unpack_argb(argb);
@@ -422,6 +435,7 @@ const Ui4VectorFont* Ui4VFontGpuCache::resolve_vfont(std::string_view font_name)
 
   Ui4VectorFont parsed;
   const bool loaded =
+      lookup_prewarmed_vfont(mapped, parsed) || (mapped != key && lookup_prewarmed_vfont(key, parsed)) ||
       try_load_vfont_from_zip(mapped, parsed) || (mapped != key && try_load_vfont_from_zip(key, parsed)) ||
       try_load_vfont_from_vfs(mapped, parsed) || (mapped != key && try_load_vfont_from_vfs(key, parsed));
   if (loaded) {
@@ -609,6 +623,43 @@ void Ui4VFontGpuCache::clear() {
   cjk_atlas_dirty_ = false;
   unresolved_fonts_ = 0u;
   ++font_gen_;
+}
+
+void prewarm_ui4_vfonts_from_vfs(const shift::vfs::VirtualFileSystem* vfs, const Ui4AssetCodecs& codecs) {
+  if (!vfs || !codecs.decode_vfont) return;
+  auto zip = std::make_unique<shift::vfs::StreamingZipArchive>();
+  const std::array<const char*, 2> zip_paths = {"media/ui/fonts.zip", "media/ui/fonts/fonts.zip"};
+  bool opened = false;
+  for (const char* zp : zip_paths) {
+    if (zip->open(*vfs, zp, nullptr) && zip->is_open()) {
+      opened = true;
+      break;
+    }
+  }
+  if (!opened) return;
+  std::unordered_map<std::string, Ui4VectorFont> decoded;
+  std::vector<uint8_t> bytes;
+  for (const std::string& member : zip->list_members_with_suffix(".dt")) {
+    const size_t slash = member.find_last_of("/\\");
+    std::string base = shift::core::lower_ascii((slash == std::string::npos) ? member : member.substr(slash + 1u));
+    std::string stem = base;
+    if (shift::core::iends_with_ascii(stem, "ru_vector_aa.dt"))
+      stem.resize(stem.size() - 15u);
+    else if (shift::core::iends_with_ascii(stem, "_vector_aa.dt"))
+      stem.resize(stem.size() - 13u);
+    else if (shift::core::iends_with_ascii(stem, ".dt"))
+      stem.resize(stem.size() - 3u);
+    if (stem.empty() || decoded.count(stem) != 0u) continue;
+    bytes.clear();
+    Ui4VectorFont font{};
+    if (zip->read_member(member, bytes) && !bytes.empty() && codecs.decode_vfont(bytes, font) && !font.glyphs.empty()) {
+      decoded.emplace(std::move(stem), std::move(font));
+    }
+  }
+  if (!decoded.empty()) {
+    std::lock_guard<std::mutex> lk(g_prewarm_vfonts_mu);
+    for (auto& [k, v] : decoded) g_prewarm_vfonts.try_emplace(k, std::move(v));
+  }
 }
 
 }  // namespace carview

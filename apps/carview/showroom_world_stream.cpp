@@ -726,18 +726,18 @@ bool Showroom::submit_pending_world_upload(PendingWorld& p, bool allow_blocking_
 bool Showroom::begin_world(StagedWorld staged, std::string& error) {
   // One copy in flight at a time: a newer world replaces a pending one.
   drop_pending_world();
-  // Staged worker textures copy in the fenced upload below; any remaining ones upload directly.
+  // Staged worker textures copy in the fenced upload below; any remaining ones defer on live swaps.
   const bool fenced = staged.vertices && staged.indices && staged.texels;
+  const bool had_world_before = !world_draws_.empty();
   std::vector<std::shared_ptr<const WorldTextureData>> apart;
   for (size_t i = 0; i < staged.textures.size(); ++i)
     if (fenced && staged.textures[i] && staged.textures[i]->is_cubemap)
       queue_deferred_world_texture(staged.textures[i]);
     else if (!fenced || i >= staged.texel_ranges.size() || !staged.texel_ranges[i].second)
-      apart.push_back(staged.textures[i]);
-  if (!upload_world_textures(apart, error)) return false;
+      had_world_before ? queue_deferred_world_texture(staged.textures[i]) : apart.push_back(staged.textures[i]);
+  if (!apart.empty() && !upload_world_textures(apart, error)) return false;
   auto p = std::make_unique<PendingWorld>();
   p->staged = std::move(staged);
-  const bool had_world_before = !world_draws_.empty();
   const bool allow_reset = !had_world_before || std::hypot(p->staged.origin_x - world_origin_[0],
                                                            p->staged.origin_z - world_origin_[1]) > 250.0;
   if (p->staged.vertices && p->staged.indices && !submit_pending_world_upload(*p, allow_reset, error)) {

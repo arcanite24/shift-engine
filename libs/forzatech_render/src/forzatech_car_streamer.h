@@ -4,13 +4,15 @@
 #include <atomic>
 #include <condition_variable>
 #include <deque>
-#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <unordered_set>
 #include <vector>
+#ifdef __ANDROID__
+#include <sys/resource.h>
+#endif
 
 #include "renderer.h"
 #include "shift/core/string_utils.h"
@@ -173,6 +175,9 @@ class AsyncCarStreamer {
   }
 
   void worker_loop() {
+#ifdef __ANDROID__
+    setpriority(PRIO_PROCESS, 0, 10);
+#endif
     while (true) {
       Job job{};
       const shift::vfs::VirtualFileSystem* vfs = nullptr;

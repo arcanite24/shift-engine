@@ -157,4 +157,8 @@ class Ui4VFontGpuCache {
   uint64_t font_gen_ = 1u;
 };
 
+// Pre-decodes all retail .dt vector fonts from media/ui/fonts.zip off the render thread
+// (during Phase-2 background prewarm) so opening HUD/Pause/World Map never stalls on Loop-Blinn decode.
+void prewarm_ui4_vfonts_from_vfs(const shift::vfs::VirtualFileSystem* vfs, const Ui4AssetCodecs& codecs);
+
 }  // namespace carview

@@ -505,7 +505,9 @@ std::vector<world::WorldGlow> collect_glows_locked(const std::vector<WorldLightF
   std::vector<world::WorldGlow> glows;
   thread_local std::unordered_set<uint64_t> seen;
   seen.clear();
-  const auto extras = world::latest_streamed_pgeo_extras();
+  const auto extras_ptr = world::latest_streamed_pgeo_extras_shared();
+  static const world::StreamedPgeoExtras kEmptyExtras{};
+  const auto& extras = extras_ptr ? *extras_ptr : kEmptyExtras;
   glows.reserve(extras.light_glows.size() + prop_lights.size() + batch_lights.size());
   seen.reserve(extras.light_glows.size() + prop_lights.size() + batch_lights.size() + 16u);
   auto push_streamed = [&](const world::StreamedLightGlow& sg) {

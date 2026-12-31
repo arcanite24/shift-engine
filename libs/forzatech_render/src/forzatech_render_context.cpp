@@ -299,6 +299,9 @@ SHIFT_RENDER_API int32_t shift_render_prewarm_ex(ShiftRenderContext* ctx, uint32
     return -2;
   }
   if (auto* sr = ctx->scene ? ctx->scene->showroom() : nullptr) sr->prewarm_offscreen_pipelines();
+  if (ctx->vfs_mounted.load(std::memory_order_acquire)) {
+    carview::prewarm_ui4_vfonts_from_vfs(&ctx->vfs, carview::make_forzatech_ui4_asset_codecs());
+  }
   ctx->renderer.save_pipeline_cache(false);
   return 0;
 }
@@ -384,12 +387,26 @@ int32_t record_hud_only_diff_frame(ShiftRenderContext& ctx, const ShiftFrameDesc
   // Pure target clear: never touch Renderer::ui_ready_/ui_items_/color_format_/pipeline_cache_
   // so concurrent Phase-2 mount_content/prewarm_ex runs 100% data-race-free.
   carview::BorrowedVulkanBridge::record_clear_only_frame(ctx.lum, target, info);
+  const auto t_ui4_0 = std::chrono::steady_clock::now();
+  const uint64_t ui4_os_before = ctx.ui4_ff_executor ? ctx.ui4_ff_executor->oneshot_submit_count() : 0u;
   if (ctx.has_pending_ui4_stream && !ctx.flush_pending_ui4_stream(target, err, frame.hud)) {
     copy_error(err, err_buf, err_cap);
     return -3;
   }
-  cpu_ms.total_ms =
-      static_cast<float>(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count());
+  const auto t_end = std::chrono::steady_clock::now();
+  const float ui4_ms = static_cast<float>(std::chrono::duration<double, std::milli>(t_end - t_ui4_0).count());
+  cpu_ms.vk_record_ms = ui4_ms;
+  cpu_ms.total_ms = static_cast<float>(std::chrono::duration<double, std::milli>(t_end - t_start).count());
+  if (ui4_ms >= 8.0f && err_buf && err_cap > 0u) {
+    const auto ustats = ctx.ui4_ff_executor ? ctx.ui4_ff_executor->last_stats() : carview::Ui4FfExecStats{};
+    const uint64_t os_delta = (ctx.ui4_ff_executor && ctx.ui4_ff_executor->oneshot_submit_count() >= ui4_os_before)
+                                  ? (ctx.ui4_ff_executor->oneshot_submit_count() - ui4_os_before)
+                                  : 0u;
+    std::snprintf(err_buf, err_cap, "hud_only[ui4=%.2f(ff=%u tx=%u mp=%u os=%llu prep=%.1f pso=%.1f map=%.1f dr=%.1f)]",
+                  ui4_ms, ustats.ff_mesh_draws, ustats.text_draws, ustats.custom_map_draws,
+                  static_cast<unsigned long long>(os_delta), ustats.prep_ms, ustats.pso_ms, ustats.map_ms,
+                  ustats.draw_ms);
+  }
   info.cpu_ms = cpu_ms;
   if (out_info) *out_info = info;
   return 0;

@@ -388,7 +388,9 @@ void append_festival_searchlights(float night_factor, double origin_x, double or
   if (cur_gen != cached_pgeo_gen) {
     cached_pgeo_gen = cur_gen;
     cached_pgeo_anchors.clear();
-    const auto extras = world::latest_streamed_pgeo_extras();
+    const auto extras_ptr = world::latest_streamed_pgeo_extras_shared();
+    static const world::StreamedPgeoExtras kEmptyExtras{};
+    const auto& extras = extras_ptr ? *extras_ptr : kEmptyExtras;
     for (size_t i = 0; i < extras.anim_props.size(); ++i) {
       const auto& ap = extras.anim_props[i];
       if (shift::core::icontains_ascii(ap.pgeo_name, "lightstrobe") ||

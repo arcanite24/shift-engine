@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <unordered_set>
 #include <vector>
 
 #include "shift/core/session_ledger.h"
@@ -274,8 +275,13 @@ void ShiftFixedFuncUiExecutor::set_async_xds_decode(bool enable) {
 
 void ShiftFixedFuncUiExecutor::drain_async_xds_uploads() {
   if (!ui4_ff_exec_cache::is_async_xds_enabled(this)) return;
+#ifdef __ANDROID__
+  constexpr size_t kMaxUploadsPerFrame = 2u;
+  constexpr size_t kMaxUploadBytesPerFrame = 512u * 1024u;
+#else
   constexpr size_t kMaxUploadsPerFrame = 12u;
   constexpr size_t kMaxUploadBytesPerFrame = 4u * 1024u * 1024u;
+#endif
   std::vector<Ui4DecodedXdsResult> ready;
   ui4_ff_exec_cache::drain_async_xds(this, kMaxUploadsPerFrame, kMaxUploadBytesPerFrame, ready);
   for (const auto& res : ready) {
@@ -399,6 +405,8 @@ void ShiftFixedFuncUiExecutor::preupload_stream_textures(VkCommandBuffer cmd,
 
   bool cur_gamma2 = true;
   bool cur_fm3_snap = false;
+  thread_local std::unordered_set<std::string_view> seen_paths;
+  seen_paths.clear();
   size_t cursor = 0u;
   for (uint32_t ci = 0u; ci < stream.command_count && cursor + sizeof(ShiftUi4CmdHeader) <= stream.command_bytes_size;
        ++ci) {
@@ -453,21 +461,22 @@ void ShiftFixedFuncUiExecutor::preupload_stream_textures(VkCommandBuffer cmd,
         poff += lens[s];
         ShiftUi4TexStageState st{};
         std::memcpy(&st, &stages[s], sizeof(st));
-        if (st.tex.kind == 1u) (void)resolve_texture_view(st.tex, sp, false, nullptr);
+        if (st.tex.kind == 1u && (sp.empty() || seen_paths.insert(sp).second))
+          (void)resolve_texture_view(st.tex, sp, false, nullptr);
       }
     } else if (hdr.opcode == SHIFT_UI4_CMD_DRAW_OVERLAY && hdr.total_bytes >= sizeof(ShiftUi4CmdDrawOverlay)) {
       ShiftUi4CmdDrawOverlay d{};
       std::memcpy(&d, rec, sizeof(d));
       if (sizeof(d) + d.tex_path_bytes <= hdr.total_bytes && d.tex.kind == 1u) {
         const std::string_view sp(reinterpret_cast<const char*>(rec + sizeof(d)), d.tex_path_bytes);
-        (void)resolve_texture_view(d.tex, sp, false, nullptr);
+        if (sp.empty() || seen_paths.insert(sp).second) (void)resolve_texture_view(d.tex, sp, false, nullptr);
       }
     } else if (hdr.opcode == SHIFT_UI4_CMD_MAP_DRAW && hdr.total_bytes >= sizeof(ShiftUi4CmdMapDraw)) {
       ShiftUi4CmdMapDraw md{};
       std::memcpy(&md, rec, sizeof(md));
       if (sizeof(md) + md.tex_path_bytes <= hdr.total_bytes && md.tex.kind == 1u) {
         const std::string_view sp(reinterpret_cast<const char*>(rec + sizeof(md)), md.tex_path_bytes);
-        (void)resolve_texture_view(md.tex, sp, true, nullptr);
+        if (sp.empty() || seen_paths.insert(sp).second) (void)resolve_texture_view(md.tex, sp, true, nullptr);
       }
     }
   }

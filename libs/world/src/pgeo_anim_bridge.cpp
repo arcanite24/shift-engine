@@ -15,7 +15,7 @@ namespace world {
 namespace {
 
 std::mutex g_streamed_extras_mu;
-StreamedPgeoExtras g_streamed_extras{};
+std::shared_ptr<const StreamedPgeoExtras> g_streamed_extras = std::make_shared<StreamedPgeoExtras>();
 std::atomic<uint64_t> g_streamed_extras_gen{0u};
 
 struct SyncTrack {
@@ -144,22 +144,30 @@ void collect_kind5_anim(const fh1::PgeoTile& tile, const ResolvePgeoNameFn& reso
 void publish_streamed_pgeo_extras(StreamedPgeoExtras extras) {
   std::lock_guard<std::mutex> lock(g_streamed_extras_mu);
   extras.generation = g_streamed_extras_gen.load(std::memory_order_relaxed) + 1u;
-  g_streamed_extras = std::move(extras);
-  g_streamed_extras_gen.store(g_streamed_extras.generation, std::memory_order_release);
+  auto ptr = std::make_shared<StreamedPgeoExtras>(std::move(extras));
+  const uint64_t gen = ptr->generation;
+  g_streamed_extras = std::move(ptr);
+  g_streamed_extras_gen.store(gen, std::memory_order_release);
 }
 
 uint64_t streamed_pgeo_extras_generation() {
   return g_streamed_extras_gen.load(std::memory_order_acquire);
 }
 
-StreamedPgeoExtras latest_streamed_pgeo_extras() {
+std::shared_ptr<const StreamedPgeoExtras> latest_streamed_pgeo_extras_shared() {
   std::lock_guard<std::mutex> lock(g_streamed_extras_mu);
   return g_streamed_extras;
 }
 
+StreamedPgeoExtras latest_streamed_pgeo_extras() {
+  auto ptr = latest_streamed_pgeo_extras_shared();
+  return ptr ? *ptr : StreamedPgeoExtras{};
+}
+
 std::array<float, 3> sample_streamed_world_lightmap_rgb(double world_x, double world_z) {
-  std::lock_guard<std::mutex> lock(g_streamed_extras_mu);
-  for (const auto& lm : g_streamed_extras.light_maps) {
+  auto ptr = latest_streamed_pgeo_extras_shared();
+  if (!ptr) return {0.0f, 0.0f, 0.0f};
+  for (const auto& lm : ptr->light_maps) {
     if (!lm.tile || lm.tile->nodes.empty()) continue;
     const double ox = double(lm.origin_xz[0]);
     const double oz = double(lm.origin_xz[1]);

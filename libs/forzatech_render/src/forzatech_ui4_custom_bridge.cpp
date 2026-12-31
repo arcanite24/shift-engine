@@ -8,6 +8,9 @@
 #include <cstring>
 #include <mutex>
 #include <thread>
+#ifdef __ANDROID__
+#include <sys/resource.h>
+#endif
 
 #include "fmv_player.h"
 #include "forzatech_hud.h"
@@ -154,6 +157,9 @@ struct ForzaTechUi4CustomBridge::AsyncMapWorker {
   }
 
   void run_loop() {
+#ifdef __ANDROID__
+    setpriority(PRIO_PROCESS, 0, 10);
+#endif
     std::vector<uint8_t> scratch;
     for (;;) {
       Job j;
@@ -431,9 +437,14 @@ void ForzaTechUi4CustomBridge::handle_map(carview::ShiftFixedFuncUiExecutor& exe
   const bool pos_still = (std::fabs(fx - cached_map_x_) < 0.25 && std::fabs(fz - cached_map_z_) < 0.25 &&
                           std::fabs(hdg - cached_map_hdg_) < 0.005f);
   const bool cache_hit = same_target && cached_map_sig_ == content_sig && pos_still;
-  if (same_target && (cache_hit || (!is_fm4_inline && raw_w < 640.0f && hud_ && cmd != VK_NULL_HANDLE))) {
-    // Offload steady-state freeroam minimap CPU rasterization off SUBMISSION_WORKER so ui4 map= stays < 0.2 ms.
-    if (!cache_hit && !is_fm4_inline && raw_w < 640.0f && hud_) {
+  static const bool kForceSyncMap = []() {
+    const char* v = std::getenv("SHIFT_UI4_ORACLE_DUMP_DIR");
+    return v && v[0] != '\0';
+  }();
+  const bool allow_async_minimap = !kForceSyncMap && !is_fm4_inline && raw_w < 640.0f && hud_ && cmd != VK_NULL_HANDLE;
+  if (cache_hit || allow_async_minimap) {
+    // Offload freeroam minimap CPU rasterization off SUBMISSION_WORKER so ui4 map= stays < 0.2 ms.
+    if (!cache_hit && allow_async_minimap) {
       if (!async_map_) async_map_ = std::make_unique<AsyncMapWorker>();
       async_map_->start();
       bool kick = false;
@@ -464,11 +475,13 @@ void ForzaTechUi4CustomBridge::handle_map(carview::ShiftFixedFuncUiExecutor& exe
       if (kick) async_map_->cv.notify_one();
     }
     if (!drained_async) {
-      exec.set_active_custom_view(6u, cached_map_view_);
-      exec.set_persistent_custom_view(6u, cached_map_view_);
-      if (is_fm4_inline)
-        exec.set_inline_custom_map_quad(cached_map_view_, fm4_x, fm4_y, float(fm4_w), float(fm4_h), fm4_alpha);
-      ++map_renders_;
+      if (cached_map_exec_ == &exec && cached_map_view_ != VK_NULL_HANDLE) {
+        exec.set_active_custom_view(6u, cached_map_view_);
+        exec.set_persistent_custom_view(6u, cached_map_view_);
+        if (is_fm4_inline)
+          exec.set_inline_custom_map_quad(cached_map_view_, fm4_x, fm4_y, float(fm4_w), float(fm4_h), fm4_alpha);
+        ++map_renders_;
+      }
     }
     return;
   }

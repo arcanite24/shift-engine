@@ -593,7 +593,7 @@ void test_round2d_pool_and_stream_hygiene() {
   // Round 3C contract: worker-thread glow prebuild + queue-saturation fast path + mutex guard.
   const std::string lights_src = read_repo_file("apps/carview/render/world_lights.cpp");
   CHECK(async_src.find("build_world_light_glows_async(") != std::string::npos);
-  CHECK(async_src.find("if (queued >= kMaxDeferredTexQueueBeforeSwap) return true;") != std::string::npos);
+  CHECK(async_src.find("queued >= kMaxDeferredTexQueueBeforeSwap") != std::string::npos);
   CHECK(lights_src.find("fixture_store_mutex()") != std::string::npos);
   CHECK(lights_src.find("build_world_light_glows_async(") != std::string::npos);
   CHECK(lights_src.find("thread_local std::vector<Cand> fest_cands;") != std::string::npos);

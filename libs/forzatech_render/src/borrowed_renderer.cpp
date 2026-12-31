@@ -389,6 +389,7 @@ bool BorrowedVulkanBridge::prewarm_targets_ex(Renderer& r, uint32_t width, uint3
     r.ui_ready_ = r.create_ui(ui_err);
     if (!r.ui_ready_) std::fprintf(stderr, "ft: prewarm create_ui failed: %s\n", ui_err.c_str());
   }
+  if (ok) r.save_pipeline_cache(false);
   return ok;
 }
 

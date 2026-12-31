@@ -502,7 +502,7 @@ VkImageView ShiftFixedFuncUiExecutor::resolve_texture_view(const ShiftUi4Texture
       return it->second;
     }
     ++stats_.unresolved_textures;
-    return white_tex_.view;
+    return transparent_tex_.view ? transparent_tex_.view : white_tex_.view;
   }
 
   // Kind 1: .xds texture resolved via VFS (zero-alloc raw path cache before normalization).

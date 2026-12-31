@@ -116,6 +116,7 @@ struct StreamedPgeoExtras {
 void publish_streamed_pgeo_extras(StreamedPgeoExtras extras);
 uint64_t streamed_pgeo_extras_generation();
 StreamedPgeoExtras latest_streamed_pgeo_extras();
+std::shared_ptr<const StreamedPgeoExtras> latest_streamed_pgeo_extras_shared();
 std::array<float, 3> sample_streamed_world_lightmap_rgb(double world_x, double world_z);
 
 struct HexPvsGatherResult {

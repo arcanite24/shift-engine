@@ -6,6 +6,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#ifdef __ANDROID__
+#include <sys/resource.h>
+#endif
 
 #include "renderer.h"
 #include "shift/core/string_utils.h"
@@ -180,6 +183,9 @@ void ForzaTechShScenarios::start_bin_index_async() {
   const std::string world = active_world_;
   const shift::vfs::VirtualFileSystem* vfs = pending_vfs_;
   bin_index_future_ = std::async(std::launch::async, [world, vfs]() -> PendingShIndex {
+#ifdef __ANDROID__
+    setpriority(PRIO_PROCESS, 0, 10);
+#endif
     PendingShIndex out{};
     if (!vfs) return out;
     auto sz = std::make_unique<shift::vfs::StreamingZipArchive>();
