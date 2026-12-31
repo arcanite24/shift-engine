@@ -89,11 +89,14 @@ inline void run_checks(const world::IWorldBackend& backend, CheckFn&& check_fn) 
   const world::PvsLodSpec dropped{};
   check_fn(world::evaluate_pvs_lod_spec(dropped, eye_10m), "negative control: invalid PvsLodSpec leaks at 10m");
 
-  // BUG-08 GPU PVS distance multiplier policy checks.
-  check_fn(carview::gpuworld::pvs_lod_dist_sq_mul(2u, false, false) == 1.0f, "desktop High = exact 1.0x retail");
-  check_fn(carview::gpuworld::pvs_lod_dist_sq_mul(3u, false, false) < 0.6f, "desktop Ultra extends PVS LOD");
-  check_fn(carview::gpuworld::pvs_lod_dist_sq_mul(2u, true, false) < 0.4f, "desktop max_lod extends PVS LOD");
-  check_fn(carview::gpuworld::pvs_lod_dist_sq_mul(0u, false, false) > 2.0f, "desktop Low pulls PVS LOD in");
+  // Retail TU4 PVS OBB 4-tier LOD invariant: .pvsz zones only bake siblings reachable at 1.0x,
+  // so pvs_lod_dist_sq_mul MUST be locked to 1.0f across all tiers (Desktop & Mobile).
+  for (uint8_t tier = 0u; tier <= 3u; ++tier) {
+    check_fn(carview::gpuworld::pvs_lod_dist_sq_mul(tier, false, false) == 1.0f, "desktop PVS LOD mul locked 1.0f");
+    check_fn(carview::gpuworld::pvs_lod_dist_sq_mul(tier, true, false) == 1.0f, "desktop max_lod PVS mul locked 1.0f");
+    check_fn(carview::gpuworld::pvs_lod_dist_sq_mul(tier, false, true) == 1.0f, "mobile PVS LOD mul locked 1.0f");
+    check_fn(carview::gpuworld::pvs_lod_dist_sq_mul(tier, true, true) == 1.0f, "mobile max_lod PVS mul locked 1.0f");
+  }
 }
 
 }  // namespace test_pvs_lod_order0

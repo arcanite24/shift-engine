@@ -10,6 +10,7 @@
 #pragma warning(pop)
 #endif
 
+#include <chrono>
 #include <cstring>
 
 #include "ui4_ff_frag_spv.h"
@@ -372,12 +373,65 @@ VkPipeline ShiftFixedFuncUiExecutor::get_or_create_pipeline(const Ui4FfPipelineK
   pci.layout = layout;
 
   VkPipeline pipe = VK_NULL_HANDLE;
-  if (vkCreateGraphicsPipelines(device_, ui4_ff_exec_cache::pipeline_cache(this), 1u, &pci, nullptr, &pipe) !=
-      VK_SUCCESS) {
+  const auto pso_t0 = std::chrono::steady_clock::now();
+  const VkResult pso_res =
+      vkCreateGraphicsPipelines(device_, ui4_ff_exec_cache::pipeline_cache(this), 1u, &pci, nullptr, &pipe);
+  stats_.pso_ms += std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - pso_t0).count();
+  if (pso_res != VK_SUCCESS) {
     return VK_NULL_HANDLE;
   }
   pipelines_.emplace(key, pipe);
   return pipe;
+}
+
+void ShiftFixedFuncUiExecutor::prewarm_common_pipelines(VkFormat main_color_format) {
+  if (!initialized_ || !device_) return;
+  const float saved_pso_ms = stats_.pso_ms;
+  const VkFormat main_fmt =
+      (main_color_format != VK_FORMAT_UNDEFINED) ? main_color_format : VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+  const VkFormat rtt_fmt = VK_FORMAT_R8G8B8A8_UNORM;
+  // Prewarm all 4 CMapRenderer blend modes for inline World Map and offscreen minimap RTT.
+  for (uint8_t bm = 0u; bm < 4u; ++bm) {
+    (void)get_or_create_map_pipeline(main_fmt, ds_format_, bm);
+    (void)get_or_create_map_pipeline(main_fmt, VK_FORMAT_UNDEFINED, bm);
+    (void)get_or_create_map_pipeline(rtt_fmt, VK_FORMAT_UNDEFINED, bm);
+  }
+  // Prewarm common FH1/FH2 UI4 FF mesh, overlay, and VFont pipeline permutations so driving &
+  // World Map transitions never hit 14-44 ms lazy vkCreateGraphicsPipelines stalls on Adreno.
+  auto warm = [&](uint32_t kind, VkFormat cf, VkFormat dsf, uint8_t blend, uint8_t sb, uint8_t db, uint8_t cull,
+                  uint8_t st_en, uint8_t st_fn, uint8_t st_pass, uint8_t topo) {
+    Ui4FfPipelineKey k{};
+    k.kind = kind;
+    k.color_format = cf;
+    k.ds_format = dsf;
+    k.blend_enable = blend;
+    k.src_blend = sb;
+    k.dst_blend = db;
+    k.cull_mode = cull;
+    k.stencil_enable = st_en;
+    k.stencil_func = st_fn;
+    k.stencil_pass = st_pass;
+    k.topology = topo;
+    (void)get_or_create_pipeline(k);
+  };
+  for (VkFormat cf : {main_fmt, rtt_fmt}) {
+    const VkFormat dsf = (cf == main_fmt) ? ds_format_ : VK_FORMAT_UNDEFINED;
+    for (uint8_t topo : {uint8_t(4u), uint8_t(5u)}) {
+      for (uint8_t cull : {uint8_t(1u), uint8_t(3u)}) {
+        warm(0u, cf, dsf, 0u, 6u, 7u, cull, 0u, 8u, 1u, topo);
+        warm(0u, cf, dsf, 1u, 6u, 7u, cull, 0u, 8u, 1u, topo);
+        warm(0u, cf, dsf, 1u, 1u, 7u, cull, 0u, 8u, 1u, topo);
+        warm(0u, cf, dsf, 1u, 6u, 1u, cull, 0u, 8u, 1u, topo);
+      }
+      warm(0u, cf, dsf, 1u, 6u, 7u, 1u, 1u, 8u, 3u, topo);
+      warm(0u, cf, dsf, 1u, 6u, 7u, 1u, 1u, 3u, 1u, topo);
+    }
+    warm(1u, cf, dsf, 0u, 6u, 7u, 1u, 0u, 8u, 1u, 4u);
+    warm(1u, cf, dsf, 1u, 6u, 7u, 1u, 0u, 8u, 1u, 4u);
+    warm(2u, cf, dsf, 1u, 6u, 7u, 1u, 0u, 8u, 1u, 4u);
+    warm(2u, cf, dsf, 1u, 6u, 7u, 1u, 1u, 3u, 1u, 4u);
+  }
+  stats_.pso_ms = saved_pso_ms;
 }
 
 uint32_t fill_vertex_input(uint32_t kind, VkVertexInputBindingDescription& binding,

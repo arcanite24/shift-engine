@@ -6,6 +6,7 @@
 #include "forzatech_post_sync.h"
 #include "forzatech_session_ledger.h"
 #include "forzatech_title_profile.h"
+#include "forzatech_ui4_custom_bridge.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -198,6 +199,7 @@ bool ShiftRenderContext::open_world_internal(const std::string& world_name, doub
   world_life.init(vfs, manifest.world_name, default_world_name, showroom_mode, has_tod ? &tod_system : nullptr,
                   &backend->lighting(), *scene, game_id);
   if (hud) {
+    if (ui4_custom_bridge) ui4_custom_bridge->stop_async_map_worker();
     hud_mounted.store(false, std::memory_order_release);
     hud->init(vfs, manifest.world_name, default_world_name, manifest.mlp_stem, game_id);
     hud_mounted.store(true, std::memory_order_release);

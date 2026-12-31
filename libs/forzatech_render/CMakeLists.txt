@@ -150,6 +150,7 @@ add_library(shift_forzatech_render SHARED
   "${_cv}/render/ui4_ff_executor_pipelines.cpp"
   "${_cv}/render/ui4_ff_executor_io.cpp"
   "${_cv}/render/ui4_ff_xds_upload.cpp"
+  "${_cv}/render/ui4_xds_async_decoder.cpp"
   "${_cv}/render/ui4_ff_map_pass.cpp"
   "${_cv}/render/ui4_ff_executor_draws.cpp"
   "${_cv}/render/ui4_ff_executor.cpp"

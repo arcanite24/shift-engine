@@ -2,8 +2,10 @@
 // Implements exact retail Xenos minimap road/icon shaders and blend modes (including VK_BLEND_OP_MAX).
 #include "render/ui4_ff_exec_cache.h"
 #include "render/ui4_ff_executor.h"
+#include "render/ui4_ff_math.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 
@@ -247,8 +249,11 @@ VkPipeline ShiftFixedFuncUiExecutor::get_or_create_map_pipeline(VkFormat color_f
   pci.layout = map_layout_;
 
   VkPipeline pipe = VK_NULL_HANDLE;
-  if (vkCreateGraphicsPipelines(device_, ui4_ff_exec_cache::pipeline_cache(this), 1u, &pci, nullptr, &pipe) !=
-      VK_SUCCESS) {
+  const auto pso_t0 = std::chrono::steady_clock::now();
+  const VkResult pso_res =
+      vkCreateGraphicsPipelines(device_, ui4_ff_exec_cache::pipeline_cache(this), 1u, &pci, nullptr, &pipe);
+  stats_.pso_ms += std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - pso_t0).count();
+  if (pso_res != VK_SUCCESS) {
     return VK_NULL_HANDLE;
   }
   map_pipelines_.emplace(key, pipe);
@@ -358,16 +363,28 @@ void ShiftFixedFuncUiExecutor::exec_map_draw(VkCommandBuffer cmd, uint32_t slot,
   }
   if (!dset) return;
 
-  const float vx = std::clamp(active_map_viewport_[0] * sx, 0.0f, float(ps.width));
-  const float vy = std::clamp(active_map_viewport_[1] * sy, 0.0f, float(ps.height));
   const float base_vw = (active_map_viewport_[2] > 1.0f) ? active_map_viewport_[2] : float(std::max(1u, ps.canvas_w));
   const float base_vh = (active_map_viewport_[3] > 1.0f) ? active_map_viewport_[3] : float(std::max(1u, ps.canvas_h));
-  const float vw = (active_map_viewport_[2] > 1.0f)
-                       ? std::clamp(active_map_viewport_[2] * sx, 1.0f, float(ps.width) - vx)
-                       : float(ps.width);
-  const float vh = (active_map_viewport_[3] > 1.0f)
-                       ? std::clamp(active_map_viewport_[3] * sy, 1.0f, float(ps.height) - vy)
-                       : float(ps.height);
+  float vx = 0.0f, vy = 0.0f, vw = float(ps.width), vh = float(ps.height);
+  if (active_map_inline_ && !ps.is_rtt) {
+    // Match apply_dynamic_viewport_scissor() uniform aspect-preserving centering so fullscreen SELECT
+    // World Map aligns 1:1 with UI4 cursor/legend on 16:10 (2400x1504 Astra) and 20:9 displays.
+    const uint32_t cw = ps.canvas_w ? ps.canvas_w : ps.width;
+    const uint32_t ch = ps.canvas_h ? ps.canvas_h : ps.height;
+    const auto svp = ui4_scale_viewport_rect(active_map_viewport_[0], active_map_viewport_[1], base_vw, base_vh, cw, ch,
+                                             ps.width, ps.height, false);
+    vx = std::clamp(svp[0], 0.0f, float(ps.width));
+    vy = std::clamp(svp[1], 0.0f, float(ps.height));
+    vw = std::clamp(svp[2], 1.0f, std::max(1.0f, float(ps.width) - vx));
+    vh = std::clamp(svp[3], 1.0f, std::max(1.0f, float(ps.height) - vy));
+  } else {
+    vx = std::clamp(active_map_viewport_[0] * sx, 0.0f, float(ps.width));
+    vy = std::clamp(active_map_viewport_[1] * sy, 0.0f, float(ps.height));
+    vw = (active_map_viewport_[2] > 1.0f) ? std::clamp(active_map_viewport_[2] * sx, 1.0f, float(ps.width) - vx)
+                                          : float(ps.width);
+    vh = (active_map_viewport_[3] > 1.0f) ? std::clamp(active_map_viewport_[3] * sy, 1.0f, float(ps.height) - vy)
+                                          : float(ps.height);
+  }
   const VkViewport vp{vx, vy, vw, vh, 0.0f, 1.0f};
   const VkRect2D sc{{int32_t(vx), int32_t(vy)}, {uint32_t(std::max(1.0f, vw)), uint32_t(std::max(1.0f, vh))}};
   vkCmdSetViewport(cmd, 0u, 1u, &vp);

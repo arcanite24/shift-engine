@@ -179,17 +179,46 @@ void blit_billboard_sprite(std::vector<uint8_t>& out_rgba, uint32_t dim, const C
   const float tg = float(cmd.g) * (1.0f / 255.0f);
   const float tb = float(cmd.b) * (1.0f / 255.0f);
   const float ta = float(cmd.a) * (1.0f / 255.0f);
+  const float cell_w = float(atlas.width) * 0.125f;
+  const float cell_h = float(atlas.height) * 0.125f;
+  const float span_w = float(std::max(cmd.w_cells, 1)) * cell_w;
+  const float span_h = float(std::max(cmd.h_cells, 1)) * cell_h;
+  const float min_ax = float(cmd.col) * cell_w + 0.5f;
+  const float max_ax = float(cmd.col) * cell_w + span_w - 0.5f;
+  const float min_ay = float(cmd.row) * cell_h + 0.5f;
+  const float max_ay = float(cmd.row) * cell_h + span_h - 0.5f;
+  const int aw = int(atlas.width);
+  const int ah = int(atlas.height);
   for (int y = y0; y <= y1; ++y) {
     const float v = (float(y) + 0.5f - top) * inv_h;
     if (v < 0.0f || v > 1.0f) continue;
+    const float fy = std::clamp(float(cmd.row) * cell_h + v * span_h, min_ay, max_ay) - 0.5f;
+    const int ay0 = std::clamp(int(std::floor(fy)), 0, ah - 1);
+    const int ay1 = std::min(ay0 + 1, ah - 1);
+    const float ty = std::clamp(fy - float(ay0), 0.0f, 1.0f);
+    const float ity = 1.0f - ty;
+    const auto* row0 = &atlas.rgba[size_t(ay0) * size_t(aw) * 4u];
+    const auto* row1 = &atlas.rgba[size_t(ay1) * size_t(aw) * 4u];
     for (int x = x0; x <= x1; ++x) {
       const float u = (float(x) + 0.5f - left) * inv_w;
       if (u < 0.0f || u > 1.0f) continue;
-      float tex[4];
-      sample_atlas_cell_bilinear(atlas, cmd.col, cmd.row, cmd.w_cells, cmd.h_cells, u, v, tex);
-      const float sa = (tex[3] * (1.0f / 255.0f)) * ta;
+      const float fx = std::clamp(float(cmd.col) * cell_w + u * span_w, min_ax, max_ax) - 0.5f;
+      const int ax0 = std::clamp(int(std::floor(fx)), 0, aw - 1);
+      const int ax1 = std::min(ax0 + 1, aw - 1);
+      const float tx = std::clamp(fx - float(ax0), 0.0f, 1.0f);
+      const float itx = 1.0f - tx;
+      const auto* p00 = row0 + size_t(ax0) * 4u;
+      const auto* p10 = row0 + size_t(ax1) * 4u;
+      const auto* p01 = row1 + size_t(ax0) * 4u;
+      const auto* p11 = row1 + size_t(ax1) * 4u;
+      const float w00 = itx * ity, w10 = tx * ity, w01 = itx * ty, w11 = tx * ty;
+      const float a_raw = float(p00[3]) * w00 + float(p10[3]) * w10 + float(p01[3]) * w01 + float(p11[3]) * w11;
+      const float sa = (a_raw * (1.0f / 255.0f)) * ta;
       if (sa <= 0.002f) continue;
-      blend_straight_rgba(out_rgba, dim, x, y, tex[0] * tr, tex[1] * tg, tex[2] * tb, sa);
+      const float r = float(p00[0]) * w00 + float(p10[0]) * w10 + float(p01[0]) * w01 + float(p11[0]) * w11;
+      const float g = float(p00[1]) * w00 + float(p10[1]) * w10 + float(p01[1]) * w01 + float(p11[1]) * w11;
+      const float b = float(p00[2]) * w00 + float(p10[2]) * w10 + float(p01[2]) * w01 + float(p11[2]) * w11;
+      blend_straight_rgba(out_rgba, dim, x, y, r * tr, g * tg, b * tb, sa);
     }
   }
 }
@@ -226,21 +255,23 @@ void blit_ground_player_arrow(std::vector<uint8_t>& out_rgba, uint32_t dim,
 
   const float inv_r = 1.0f / rad;
   const double inv_span = 0.5 / std::max(half_m, 1e-3);
+  const double range_m = std::max(proj.range_m(), 10.0);
   constexpr float kBaseAlpha = float(kPlayerArrowBaseAlpha) * (1.0f / 255.0f);
   constexpr float kTopAlpha = float(kPlayerArrowTopAlpha) * (1.0f / 255.0f);
   for (int y = y0; y <= y1; ++y) {
-    const float ry = (float(y) + 0.5f) * inv_r - 1.0f;
+    const double py = double((float(y) + 0.5f) * inv_r - 1.0f);
+    const double denom = carview::kMinimapCotSinPitch + py * carview::kMinimapCosPitch;
+    if (denom <= 0.06) continue;
+    const double fwd = ((carview::kMinimapCarNdcY - py) * w0) / denom;
+    if (fwd < -range_m * 1.5 || fwd > range_m * 8.0) continue;
+    const float v = float(0.5 - fwd * inv_span);
+    if (v < 0.0f || v > 1.0f) continue;
+    const double w_clip = std::max(w0 * 0.25, carview::kMinimapCosPitch * fwd + w0);
+    const double rgt_scale = w_clip / carview::kMinimapCotHalfFov;
     for (int x = x0; x <= x1; ++x) {
-      const float rx = (float(x) + 0.5f) * inv_r - 1.0f;
-      double wx = 0.0, wz = 0.0;
-      if (!proj.unproject_radar(rx, ry, wx, wz)) continue;
-      const double dx = wx - proj.x();
-      const double dz = wz - proj.z();
-      const double fwd = dx * fx + dz * fz;
-      const double rgt = dx * rx_dir + dz * rz_dir;
-      const float u = float(0.5 + rgt * inv_span);
-      const float v = float(0.5 - fwd * inv_span);
-      if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f) continue;
+      const double rx = double((float(x) + 0.5f) * inv_r - 1.0f);
+      const float u = float(0.5 + (rx * rgt_scale) * inv_span);
+      if (u < 0.0f || u > 1.0f) continue;
       float base_tex[4];
       sample_atlas_cell_bilinear(atlas, 2, 3, 1, 1, u, v, base_tex);
       if (const float sa = (base_tex[3] * (1.0f / 255.0f)) * kBaseAlpha; sa > 0.002f) {

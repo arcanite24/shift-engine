@@ -471,6 +471,9 @@ bool BorrowedVulkanBridge::init_ui4_ff_executor(Renderer& r, ShiftFixedFuncUiExe
     (void)vkCreatePipelineCache(r.device_, &pci, nullptr, &ui4_cache);
   }
   exec.set_pipeline_cache(ui4_cache);
+  const char* oracle_dir = std::getenv("SHIFT_UI4_ORACLE_DUMP_DIR");
+  exec.set_async_xds_decode(oracle_dir == nullptr || oracle_dir[0] == '\0');
+  exec.prewarm_common_pipelines(VK_FORMAT_A2B10G10R10_UNORM_PACK32);
   return true;
 }
 

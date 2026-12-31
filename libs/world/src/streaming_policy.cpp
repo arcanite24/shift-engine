@@ -181,8 +181,7 @@ StreamVisualLimits compute_stream_visual_limits(const StreamingPolicy& policy, b
   lim.max_placed_props = tight_pack ? 2000u : policy.max_placed_props;
   lim.max_visual_tris = policy.max_visual_tris;
   lim.prop_radius_m = tight_pack ? radius_m : std::min(std::max(radius_m, 920.0), policy.max_prop_stream_radius_m);
-  lim.chunk_limit_m =
-      tight_pack ? std::max(radius_m * 4.0, 1200.0) : std::max(std::max(radius_m, 650.0) * 3.8, 16000.0);
+  lim.chunk_limit_m = std::max(std::max(radius_m, 650.0) * 3.8, 16000.0);
 #endif
   return lim;
 }

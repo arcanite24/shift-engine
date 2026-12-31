@@ -375,16 +375,25 @@ class MinimapStripRasterizer {
           const float neg_u = std::clamp(-u, 0.0f, 1.0f);
           if (neg_u > 0.0f) d = std::sqrt(neg_u * neg_u + v * v);
         }
-        const float half_inv_g = (grad2 > 1e-12f) ? (0.5f / std::sqrt(grad2)) : 1e6f;
-        const float clamp_aa = std::clamp(half_inv_g, 0.0f, 1.0f);
-        const float crisp = std::clamp(half_inv_g * (1.0f - 2.0f * d) + 0.5f, 0.0f, 1.0f);
-        // Exact retail Pass 1 (PS=7006f51743, c255={0.75,0.5,1,2}) vs Pass 2 (PS=2c79ce39a3, c255={-2,0.5,1,0}).
+        // Fast-path Pass 2 (!pass1_fade): skip per-pixel sqrt when strictly outside (cov==0) or deep inside (cov==1).
         float cov = 0.0f;
-        if (pass1_fade) {
+        if (!pass1_fade) {
+          const float edge = 1.0f - 2.0f * d;
+          if (edge <= 0.0f && edge * edge >= grad2) continue;
+          if (edge > 0.0f && grad2 <= 0.25f && edge * edge >= grad2) {
+            mask_[row + size_t(x)] = 1.0f;
+            continue;
+          }
+          const float half_inv_g = (grad2 > 1e-12f) ? (0.5f / std::sqrt(grad2)) : 1e6f;
+          cov = std::clamp(half_inv_g, 0.0f, 1.0f) * std::clamp(half_inv_g * edge + 0.5f, 0.0f, 1.0f);
+        } else {
+          const float edge = 1.0f - 2.0f * d;
+          if (d >= 1.0f && edge * edge >= grad2) continue;
+          const float half_inv_g = (grad2 > 1e-12f) ? (0.5f / std::sqrt(grad2)) : 1e6f;
+          const float clamp_aa = std::clamp(half_inv_g, 0.0f, 1.0f);
+          const float crisp = std::clamp(half_inv_g * edge + 0.5f, 0.0f, 1.0f);
           const float outer = 0.75f * std::clamp(2.0f - 2.0f * d, 0.0f, 1.0f);
           cov = clamp_aa * ((1.0f - outer) * crisp + outer);
-        } else {
-          cov = clamp_aa * crisp;
         }
         if (cov > mask_[row + size_t(x)]) mask_[row + size_t(x)] = cov;
       }

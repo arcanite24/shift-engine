@@ -70,6 +70,8 @@ class BorrowedVulkanBridge {
   static void get_shadow_config(const Renderer& r, uint32_t& out_size, uint32_t& out_cascades);
   static uint64_t shadow_view_handle(const Renderer& r);
   static void apply_quality_preset(modern::GraphicsSettings& g, uint8_t preset, uint8_t rt_mode, uint32_t msaa);
+  static void apply_quality_preset_for_platform(modern::GraphicsSettings& g, uint8_t preset, uint8_t rt_mode,
+                                                uint32_t msaa, bool is_mobile);
 
  private:
   static void init_lum_readback(Renderer& r, LumReadbackState& lum);

@@ -340,7 +340,6 @@ void Renderer::record_motion_vectors(VkCommandBuffer cmd) {
       metalfx_bridge_.reset_history();
     }
   }
-
   // Pass 0: Fullscreen static-world reprojection (or camera-only fallback when no world is active).
   struct {
     float prev_vp_inv_curr[16];
@@ -572,7 +571,8 @@ void Renderer::record_motion_vectors(VkCommandBuffer cmd) {
     motion_math::mat4_mul(prev_cam_vp_, curr_inv, rp);
     const auto p = make_player_motion_params(device_, pipeline_cache_, depth_format_, motion_vec_.image,
                                              motion_vec_.view, depth_resolved_view(), rw, rh, slot_, rp, curr_jitter_x,
-                                             curr_jitter_y, safe_near, options_.reverse_z, need_reactive);
+                                             curr_jitter_y, safe_near, options_.reverse_z, need_reactive, cam_vp_,
+                                             motion_scene_.player_bmin, motion_scene_.player_bmax);
     PlayerMotionPass::record(this, cmd, p);
   }
   image_barrier(cmd, motion_vec_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -595,7 +595,6 @@ void Renderer::record_virtual_mirror_motion_mask(VkCommandBuffer cmd) {
               static_cast<const uint8_t*>(post_optical_mapped_) + size_t(slot_ * kOpticalUboStride) + 172,
               sizeof(vm_alpha));
   if (vm_alpha <= 0.01f) return;
-
   const uint32_t rw = render_width(), rh = render_height();
   if (rw == 0 || rh == 0) return;
 

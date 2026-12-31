@@ -418,6 +418,28 @@ void test_fh2_tree_shadow_and_atomic_arena_swap() {
   check(async_src.find("should_reject_partial_world_stub(") != std::string::npos &&
             async_src.find("partial_stub_rejected") != std::string::npos,
         "PASS-C1-3: SceneHost::poll_async_world_stream enforces should_reject_partial_world_stub");
+
+  // 6. Tight-arena fallback invariant: world terrain & distant mountains MUST precede placed props!
+  struct MockDraw {
+    uint64_t key = 0u;
+    struct {
+      float params[4] = {0, 0, 0, 0};
+    } push;
+    float box_min[3] = {0, 0, 0};
+    float box_max[3] = {0, 0, 0};
+  };
+  const std::vector<MockDraw> draws = {
+      {1u, {{0, 0, 0, 0}}, {50, 0, 50}, {70, 10, 70}},              // nearby placed prop (60m)
+      {2u, {{0, 0, 0, 0}}, {120, 0, 120}, {140, 10, 140}},          // nearby placed prop (130m)
+      {3u, {{0, 0, 0, 0}}, {600, 0, 600}, {800, 200, 800}},         // distant mountain world terrain (700m)
+      {4u, {{0, 0, 2.0f, 0}}, {2000, 0, 2000}, {2600, 500, 2600}},  // far UberLOD mountain (2300m)
+  };
+  const std::vector<std::pair<uint64_t, std::vector<int>>> prop_spans = {{1u, {0}}, {2u, {0}}};
+  const auto ord = carview::world_arena_swap::build_tight_arena_draw_order(draws, prop_spans);
+  check(ord.size() == 4u && ord[0] == 2u && ord[1] == 3u && ord[2] == 0u && ord[3] == 1u,
+        "TIGHT-ARENA-1: world terrain & distant mountains precede nearby placed props");
+  check(gpu_src.find("build_tight_arena_draw_order(st.draws, st.prop_spans)") != std::string::npos,
+        "TIGHT-ARENA-2: showroom_world_gpu uses build_tight_arena_draw_order");
 }
 
 }  // namespace

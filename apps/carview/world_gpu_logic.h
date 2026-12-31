@@ -48,7 +48,7 @@ struct ResidentDraw {
   uint32_t refs = 0;                           // worlds (current, pending, fading) using it
   bool valid = false;                          // its data is on the GPU (the copy that placed it finished)
   uint64_t last_used = 0;                      // generation of its last use, for eviction order
-  uint64_t free_tag = 0;                       // frames submitted when its last reference went: reusable once those are done
+  uint64_t free_tag = 0;  // frames submitted when its last reference went: reusable once those are done
 };
 
 // Residency by content key across regathers.
@@ -95,7 +95,9 @@ class ResidentSet {
 // origin, has the same key).
 uint64_t hash_mix(uint64_t h, uint64_t v);
 uint64_t hash_bytes(uint64_t h, const void* data, size_t bytes);
-inline int64_t quantize_mm(double metres) { return int64_t(metres * 1000.0 + (metres < 0 ? -0.5 : 0.5)); }
+inline int64_t quantize_mm(double metres) {
+  return int64_t(metres * 1000.0 + (metres < 0 ? -0.5 : 0.5));
+}
 
 // ---- The per-draw table (matches shaders/world_gpu_table.glsl) ------------
 // Solid opaque batches (0, 1) have zero shader discard -> Early-Z + Z-prepass eligible.
@@ -112,7 +114,9 @@ enum Batch : uint32_t {
   kBatchCount = 7
 };
 // blend: 0 opaque, 1 coverage (cut-out), >= 2 blended (not in the table).
-inline bool in_gpu_batches(uint8_t blend) { return blend <= 1; }
+inline bool in_gpu_batches(uint8_t blend) {
+  return blend <= 1;
+}
 inline Batch batch_of(uint8_t blend, bool decal, bool dither = false, bool far_opaque = false) {
   if (blend == 1) return decal ? kCutoutDecal : kCutout;
   if (dither) return decal ? kOpaqueDitherDecal : kOpaqueDither;
@@ -122,13 +126,13 @@ inline Batch batch_of(uint8_t blend, bool decal, bool dither = false, bool far_o
 
 struct DrawGpu {  // std430: eight vec4
   float tint[4];
-  float params[4];     // x blend, y flags, z far level, w light gain
-  uint32_t tex0[4];    // albedo, layer_b, splat, light_map (bindless slots)
-  uint32_t tex1[4];    // normal_map, ao_map, layer_c, bit 0: fades in with the swap
-  float box_min[4];    // xyz in the current scenery frame
+  float params[4];   // x blend, y flags, z far level, w light gain
+  uint32_t tex0[4];  // albedo, layer_b, splat, light_map (bindless slots)
+  uint32_t tex1[4];  // normal_map, ao_map, layer_c, bit 0: fades in with the swap
+  float box_min[4];  // xyz in the current scenery frame
   float box_max[4];
-  uint32_t draw[4];    // index_count, first_index, vertex_offset (int bits), batch
-  float shift[4];      // xyz: added to the vertices (origin difference), w: stable world-space emissive threshold
+  uint32_t draw[4];  // index_count, first_index, vertex_offset (int bits), batch
+  float shift[4];    // xyz: added to the vertices (origin difference), w: stable world-space emissive threshold
 };
 static_assert(sizeof(DrawGpu) == 128);
 
@@ -137,18 +141,18 @@ static_assert(sizeof(DrawGpu) == 128);
 float stable_emissive_thresh(const float box_min[3], const float box_max[3], double origin_x, double origin_z);
 
 struct TreeInstanceGpu {  // std430: four vec4 (64 bytes per tree billboard)
-  float base_hw[4];    // xyz base in scenery frame, w half_width
-  float up_h[4];       // xyz up axis in scenery frame, w height
-  float uv_rect[4];    // u0, v0, u1, v1
-  uint32_t col_tex[4]; // x RGBA8 tint, y bindless tex slot, z unused, w unused
+  float base_hw[4];       // xyz base in scenery frame, w half_width
+  float up_h[4];          // xyz up axis in scenery frame, w height
+  float uv_rect[4];       // u0, v0, u1, v1
+  uint32_t col_tex[4];    // x RGBA8 tint, y bindless tex slot, z unused, w unused
 };
 static_assert(sizeof(TreeInstanceGpu) == 64);
 
 // What the culling shader sees of the view.
 struct CullView {
-  float planes[4][4];   // w+x, w-x, w+y, w-y of the scenery's clip, as normal.xyz, d
+  float planes[4][4];        // w+x, w-x, w+y, w-y of the scenery's clip, as normal.xyz, d
   float eye[3] = {0, 0, 0};  // in the scenery frame
-  float lod_reach = 0;  // > 0: prop LOD00 copies wholly past it are not drawn
+  float lod_reach = 0;       // > 0: prop LOD00 copies wholly past it are not drawn
   bool frustum = true;
   float prev_vp[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};  // scenery -> previous frame clip
   bool hiz = false;
@@ -196,12 +200,12 @@ struct PropSpan {
   float gx = 0.0f, gy = 0.0f, gz = 0.0f;  // prop placement origin (game frame)
   float bmin[3] = {0.0f, 0.0f, 0.0f};     // world-space AABB (game frame)
   float bmax[3] = {0.0f, 0.0f, 0.0f};
-  uint32_t rel_index_offset = 0;          // offset within this draw's index range
+  uint32_t rel_index_offset = 0;  // offset within this draw's index range
   uint32_t index_count = 0;
-  int32_t rmb_member = -1;  // optional coloradoout.NNNNN.rmb.bin member (-1 = unknown)
+  int32_t rmb_member = -1;           // optional coloradoout.NNNNN.rmb.bin member (-1 = unknown)
   uint32_t world_oid = 0xFFFFFFFFu;  // exact .pvsz OID (0xFFFFFFFF = untracked)
   bool hidden = false;
-  std::vector<uint32_t> saved_indices;    // original indices for lossless Rewind restore
+  std::vector<uint32_t> saved_indices;  // original indices for lossless Rewind restore
 };
 
 struct HiddenSphereRec {
@@ -255,8 +259,8 @@ struct SmashHideTracker {
                      const std::function<void(uint32_t, const std::vector<uint32_t>&)>& queue_restore,
                      bool include_persistent = false, int32_t rmb_member_filter = -1);
 
-  bool box_overlaps_persistent_sphere(const float box_min[3], const float box_max[3],
-                                      double origin_x, double origin_z) const;
+  bool box_overlaps_persistent_sphere(const float box_min[3], const float box_max[3], double origin_x,
+                                      double origin_z) const;
   bool point_hidden_xz(float gx, float gy, float gz, float pad_m = 2.0f) const;
 };
 
@@ -331,9 +335,9 @@ struct FlatSlotCache {
 // so near opaque occluders emit ahead of MIDDIST/UberLOD and minimize bindless divergence.
 void sort_draw_table(std::vector<DrawGpu>& rows);
 
-// Maps draw-distance quality tier (0=Low, 1=Medium, 2=High/Retail, 3=Ultra) and max_lod
-// to the squared OBB distance multiplier consumed by world_cull.comp and Showroom::near_lod_beyond().
-// 1.0 = exact retail FH2 PVS distances; < 1.0 extends LOD0/1/2 distances outward.
+// Retail ForzaTech evaluates all PVS OBB 4-tier LOD distances at exact 1.0x because offline
+// .pvsz zones only bake the LOD siblings reachable at dist_sq_mul == 1.0. Any non-1.0 multiplier
+// culls active terrain chunks into unbaked sibling tiers (mountain holes).
 inline float pvs_lod_dist_sq_mul(uint8_t draw_distance_tier, bool max_lod,
 #ifdef __ANDROID__
                                  bool mobile = true
@@ -341,15 +345,10 @@ inline float pvs_lod_dist_sq_mul(uint8_t draw_distance_tier, bool max_lod,
                                  bool mobile = false
 #endif
 ) {
-  if (mobile) {
-    if (max_lod || draw_distance_tier >= 3u) return 1.0f;
-    if (draw_distance_tier == 2u) return 1.5625f;
-    return (draw_distance_tier == 1u) ? 2.0f : 2.56f;
-  }
-  if (max_lod) return 1.0f / (1.65f * 1.65f);
-  if (draw_distance_tier >= 3u) return 1.0f / (1.35f * 1.35f);
-  if (draw_distance_tier == 2u) return 1.0f;
-  return (draw_distance_tier == 1u) ? (1.0f / (0.85f * 0.85f)) : (1.0f / (0.70f * 0.70f));
+  (void)draw_distance_tier;
+  (void)max_lod;
+  (void)mobile;
+  return 1.0f;
 }
 
 inline void compute_cull_lod_bands(bool has_world_fade, const float world_fade[4], float prop_reach, float lod_reach,
@@ -383,15 +382,7 @@ inline void compute_cull_lod_bands(bool has_world_fade, const float world_fade[4
       out_lod_bands[1] = edge_end + kConservativeReach;
     }
   }
-  if (pvs_dist_sq_mul > 0.01f) {
-    out_lod_bands[2] = pvs_dist_sq_mul;
-  } else {
-#ifdef __ANDROID__
-    out_lod_bands[2] = 1.5625f;
-#else
-    out_lod_bands[2] = 1.0f;
-#endif
-  }
+  out_lod_bands[2] = (pvs_dist_sq_mul > 0.01f) ? pvs_dist_sq_mul : 1.0f;
 }
 
 }  // namespace carview::gpuworld

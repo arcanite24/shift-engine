@@ -86,22 +86,32 @@ void BorrowedVulkanBridge::init_lum_readback(Renderer& r, LumReadbackState& lum)
 
 void BorrowedVulkanBridge::apply_quality_preset(modern::GraphicsSettings& g, uint8_t preset, uint8_t rt_mode,
                                                 uint32_t msaa) {
-  g = modern::GraphicsSettings{};
-  g.scale = 0, g.aa = modern::AaMode::kOff, g.frame_gen = modern::FrameGen::kOff, g.hdr = false;
-  g.texture_cap = modern::TextureCap::kFull;
-  g.nextgen = modern::default_retail_nextgen();
 #ifdef __ANDROID__
   constexpr bool kMobile = true;
 #else
   constexpr bool kMobile = false;
 #endif
-  const bool is_ultra = (preset == SHIFT_RENDER_QUALITY_ULTRA || preset == SHIFT_RENDER_QUALITY_NEXTGEN);
+  apply_quality_preset_for_platform(g, preset, rt_mode, msaa, kMobile);
+}
+
+void BorrowedVulkanBridge::apply_quality_preset_for_platform(modern::GraphicsSettings& g, uint8_t preset,
+                                                             uint8_t rt_mode, uint32_t msaa, bool is_mobile) {
+  g = modern::GraphicsSettings{};
+  g.scale = 0, g.aa = modern::AaMode::kOff, g.frame_gen = modern::FrameGen::kOff, g.hdr = false;
+  g.texture_cap = modern::TextureCap::kFull;
+  g.nextgen = modern::default_retail_nextgen();
+  const bool kMobile = is_mobile;
+  const bool is_nextgen = (preset == SHIFT_RENDER_QUALITY_NEXTGEN);
+  const bool is_ultra = (preset == SHIFT_RENDER_QUALITY_ULTRA || is_nextgen);
   g.velocity_blur = (preset == SHIFT_RENDER_QUALITY_RETAIL) ? modern::VelocityBlur::kRetail
                     : (preset == SHIFT_RENDER_QUALITY_HIGH)
                         ? (kMobile ? modern::VelocityBlur::kOff : modern::VelocityBlur::kLow)
                     : is_ultra ? (kMobile ? modern::VelocityBlur::kRetail : modern::VelocityBlur::kHigh)
                                : modern::VelocityBlur::kOff;
-  g.vrs = kMobile ? (!is_ultra) : (preset != SHIFT_RENDER_QUALITY_RETAIL && !is_ultra);
+  // On mobile, keep 2x2 peripheral VRS active through Ultra (q=3) & Retail (q=4) so opaque terrain
+  // shades at 1/4 rate while hero car, cockpit, road decals, and cutout trees stay 1x1 crisp;
+  // reserve VRS-off on mobile strictly for Next-Gen (q=6).
+  g.vrs = kMobile ? (!is_nextgen) : (preset != SHIFT_RENDER_QUALITY_RETAIL && !is_ultra);
   if (preset == SHIFT_RENDER_QUALITY_LOW || preset == SHIFT_RENDER_QUALITY_RETAIL) {
     g.ssao = modern::SsaoQuality::kOff, g.contact_shadows = modern::ContactShadows::kOff;
     g.ssr = modern::SsrQuality::kOff, g.volumetric_fog = modern::VolumetricFog::kOff;
@@ -115,14 +125,11 @@ void BorrowedVulkanBridge::apply_quality_preset(modern::GraphicsSettings& g, uin
   } else if (kMobile) {
     // Keep SSR off across mobile presets so B10G11R11_UFLOAT_PACK32 HDR stays active (half GMEM
     // bandwidth and zero full-scene pipeline recompilations when switching quality presets).
-    // On Mobile High (q2), keep GTAO/SSCS/volumetric off for the fast GMEM path; on Mobile Ultra
-    // (q3, 8 Elite flagship), enable lightweight GTAO while reserving SSCS & volumetric fog
-    // raymarch passes for Next-Gen (q6) so Turnip Gen8 stays cleanly under the 16.6 ms 60 fps budget.
-    const bool is_nextgen = (preset == SHIFT_RENDER_QUALITY_NEXTGEN);
+    // Keep GTAO/SSCS/volumetric off through Mobile Ultra (q=3) so 8 Elite SGSR2/MVFG stays near
+    // Retail Pure GPU time (~10 ms) with ample headroom under the 16.67 ms 60 fps FIFO wall;
+    // reserve GTAO/SSCS/volumetric raymarch passes for Next-Gen (q=6).
     g.ssr = modern::SsrQuality::kOff;
-    g.ssao = (preset == SHIFT_RENDER_QUALITY_HIGH)
-                 ? modern::SsaoQuality::kOff
-                 : (is_nextgen ? modern::SsaoQuality::kHigh : modern::SsaoQuality::kLow);
+    g.ssao = is_nextgen ? modern::SsaoQuality::kHigh : modern::SsaoQuality::kOff;
     g.contact_shadows = is_nextgen ? modern::ContactShadows::kLow : modern::ContactShadows::kOff;
     g.volumetric_fog = is_nextgen ? modern::VolumetricFog::kQuarter : modern::VolumetricFog::kOff;
   } else if (is_ultra) {
@@ -135,9 +142,14 @@ void BorrowedVulkanBridge::apply_quality_preset(modern::GraphicsSettings& g, uin
     g.hex_tiling = true, g.shadow_pcss = modern::ShadowPcss::kHigh;
     g.ssr = modern::SsrQuality::kHalf, g.volumetric_fog = modern::VolumetricFog::kQuarter;
   }
-  if (is_ultra) {
+  if (is_ultra && (!kMobile || is_nextgen)) {
     g.anisotropy = 16.0f, g.model_lod = g.draw_distance = modern::LodQuality::kUltra, g.car_detail = g.max_lod = true;
-  } else if (preset == SHIFT_RENDER_QUALITY_RETAIL && !kMobile) {
+  } else if (is_ultra) {
+    // Mobile Ultra (q=3): keep extended Ultra draw distance (560 m stream / 680 m fade) without
+    // forcing LOD0 on all world props & AI cars or mismatching the 8x anisotropy mobile default.
+    g.anisotropy = 8.0f, g.model_lod = modern::LodQuality::kHigh, g.draw_distance = modern::LodQuality::kUltra;
+    g.car_detail = false, g.max_lod = false;
+  } else if (preset == SHIFT_RENDER_QUALITY_RETAIL) {
     g.anisotropy = 8.0f, g.model_lod = g.draw_distance = modern::LodQuality::kHigh;
     g.car_detail = false, g.max_lod = false;
   } else if (preset == SHIFT_RENDER_QUALITY_HIGH) {
@@ -149,12 +161,12 @@ void BorrowedVulkanBridge::apply_quality_preset(modern::GraphicsSettings& g, uin
     g.model_lod = g.draw_distance = med ? modern::LodQuality::kMedium : modern::LodQuality::kLow;
     g.car_detail = g.max_lod = false;
   }
-  if (preset == SHIFT_RENDER_QUALITY_NEXTGEN) {
+  if (is_nextgen) {
     g.nextgen = modern::default_full_nextgen(kMobile);
   }
   if (msaa > 0u) {
     g.msaa = modern::clamp_msaa(msaa);
-  } else if (preset == SHIFT_RENDER_QUALITY_NEXTGEN && !kMobile) {
+  } else if (is_nextgen && !kMobile) {
     g.msaa = 4u;
   } else if (preset == SHIFT_RENDER_QUALITY_RETAIL) {
     g.msaa = 2u;

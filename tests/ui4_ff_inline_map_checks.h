@@ -10,6 +10,8 @@
 #include <vector>
 
 #include "render/ui4_ff_executor.h"
+#include "render/ui4_ff_math.h"
+#include "ui4_ff_async_xds_checks.h"
 #include "ui4_ff_test_vk.h"
 
 namespace ui4_test {
@@ -216,6 +218,59 @@ inline void run_fm4_custom_map_inline_case(carview::ShiftFixedFuncUiExecutor& ex
   std::filesystem::remove_all(dir, ec);
 }
 
+inline void run_inline_map_followed_by_ff_draw(carview::ShiftFixedFuncUiExecutor& exec, uint64_t fid,
+                                               uint8_t& out_map_center_b, uint8_t& out_ff_corner_r) {
+  out_map_center_b = out_ff_corner_r = 0u;
+  std::vector<uint8_t> bytes;
+  uint32_t count = 0u;
+  build_inline_map_stream(bytes, count, true, 0u, 2u, 1.0f, 0u, -1.0f, 0xFFFFC000u);
+
+  // Follow inline MAP_PASS_END with DRAW_FF_MESH without an intervening BEGIN_PASS (exact SELECT World Map order).
+  ShiftUi4CmdDrawFfMesh d{};
+  d.hdr.opcode = SHIFT_UI4_CMD_DRAW_FF_MESH;
+  set_id4(d.world);
+  set_id4(d.view);
+  set_id4(d.proj);
+  d.material.diffuse[0] = 1.0f;
+  d.material.diffuse[3] = 1.0f;
+  d.material.ambient[3] = 1.0f;
+  d.material.opacity = 1.0f;
+  d.material.is_linear_input = 1u;
+  d.rs.cull_mode = 1u;
+  d.prim_type = SHIFT_UI4_PRIM_TRIANGLELIST;
+  d.vertex_count = 6u;
+  d.vertex_stride = 32u;
+  d.flags = SHIFT_UI4_FF_FLAG_OVERRIDE_PASS_MODES;
+  const float vs[6][8] = {
+      {-0.95f, -0.95f, 0, 0, 0, 1, 0, 0}, {-0.80f, -0.95f, 0, 0, 0, 1, 1, 0}, {-0.80f, -0.80f, 0, 0, 0, 1, 1, 1},
+      {-0.95f, -0.95f, 0, 0, 0, 1, 0, 0}, {-0.80f, -0.80f, 0, 0, 0, 1, 1, 1}, {-0.95f, -0.80f, 0, 0, 0, 1, 0, 1},
+  };
+  std::vector<uint8_t> rec;
+  append_bytes(rec, &d, sizeof(d));
+  append_bytes(rec, vs, sizeof(vs));
+  pad4(rec);
+  const uint32_t tb = uint32_t(rec.size());
+  std::memcpy(rec.data() + offsetof(ShiftUi4CmdHeader, total_bytes), &tb, sizeof(tb));
+  append_bytes(bytes, rec.data(), rec.size());
+  ++count;
+
+  ShiftUi4FixedFuncCommandStream st{
+      SHIFT_UI4_STREAM_ABI_VERSION, uint32_t(fid), 1280u, 720u, 0u, {}, count, bytes.data(), uint32_t(bytes.size())};
+  std::error_code ec;
+  const auto dir = std::filesystem::temp_directory_path() / ("shift_itemd_map_ff_" + std::to_string(fid));
+  std::filesystem::remove_all(dir, ec);
+  std::string err;
+  if (exec.dump_stream_oracle_frame(dir, fid, st, true, false, &err)) {
+    std::ifstream rf(dir / ("native_ui4_frame_" + std::to_string(fid) + ".rgba"), std::ios::binary);
+    std::vector<uint8_t> img((std::istreambuf_iterator<char>(rf)), std::istreambuf_iterator<char>());
+    const size_t ctr = (size_t(360u) * 1280u + 640u) * 4u;
+    const size_t crn = (size_t(675u) * 1280u + 80u) * 4u;
+    if (ctr + 3u < img.size()) out_map_center_b = img[ctr + 2u];
+    if (crn + 3u < img.size()) out_ff_corner_r = img[crn];
+  }
+  std::filesystem::remove_all(dir, ec);
+}
+
 template <typename CheckFn>
 inline void verify_inline_world_map_and_negative_control(carview::ShiftFixedFuncUiExecutor& exec, CheckFn&& check) {
   uint32_t nza_inline = 0u, draws_inline = 0u;
@@ -266,6 +321,23 @@ inline void verify_inline_world_map_and_negative_control(carview::ShiftFixedFunc
         "P4.2-G2: FM4 inline CUSTOM_MAP composites minimap into [65..258, 500..686] leaving outside untouched");
   check(nc_in == 0u && nc_out == 0u,
         "NC-P4.2-G2: RTT-only CUSTOM_MAP without set_inline_custom_map_quad leaves main_view untouched");
+
+  // Item D (#210): inline MAP_PASS_BEGIN followed by DRAW_FF_MESH without BEGIN_PASS must preserve map pixels
+  // (main_pass_opened = true avoids LOAD_OP_CLEAR wiping the fullscreen SELECT World Map).
+  uint8_t map_b = 0u, ff_r = 0u;
+  run_inline_map_followed_by_ff_draw(exec, 9214u, map_b, ff_r);
+  check(map_b > 200u && ff_r > 200u,
+        "ItemD: inline MAP_PASS_BEGIN sets main_pass_opened so subsequent DRAW_FF_MESH preserves map pixels");
+  // Item D (#210): 20:9 mobile (2400x1080) maps 1280x720 inline viewport uniformly centered [240..2160], not stretched.
+  const auto vp209 = carview::ui4_scale_viewport_rect(0.0f, 0.0f, 1280.0f, 720.0f, 1280u, 720u, 2400u, 1080u, false);
+  check(std::abs(vp209[0] - 240.0f) < 0.5f && std::abs(vp209[1]) < 0.5f && std::abs(vp209[2] - 1920.0f) < 0.5f &&
+            std::abs(vp209[3] - 1080.0f) < 0.5f,
+        "ItemD: 20:9 inline map viewport centers uniform 16:9 rect [240,0,1920,1080] instead of stretching");
+  // Item B (#211): prewarm_common_pipelines compiles cleanly with zero validation errors and leaves pso_ms clean.
+  exec.prewarm_common_pipelines(VK_FORMAT_R8G8B8A8_UNORM);
+  check(exec.last_stats().pso_ms == 0.0f, "ItemB: prewarm_common_pipelines succeeds and keeps last_stats().pso_ms==0");
+  // Wave 4c (#225): async UI4 .xds background decoder eliminates prep spikes + synchronous negative control.
+  verify_async_xds_decode_and_negative_control(exec, check);
 }
 
 }  // namespace ui4_test

@@ -4,7 +4,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
+#include <mutex>
+#include <thread>
 
 #include "fmv_player.h"
 #include "forzatech_hud.h"
@@ -86,12 +89,122 @@ void apply_ui4_movie_color_grade(std::span<const uint8_t> src_rgba, const float 
   }
 }
 
+struct ForzaTechUi4CustomBridge::AsyncMapWorker {
+  struct Job {
+    const ForzaTechHud* hud = nullptr;
+    uint64_t rtt_id = 0u;
+    uint32_t dim = 0u;
+    uint32_t upload_w = 0u;
+    uint32_t upload_h = 0u;
+    uint32_t vx = 0u;
+    uint32_t vy = 0u;
+    bool embed_in_canvas = false;
+    bool in_race = false;
+    double fx = 0.0;
+    double fz = 0.0;
+    float hdg = 0.0f;
+    double range_m = 0.0;
+    uint64_t content_sig = 0u;
+    std::vector<ForzaTechHud::CustomMapBlip> blips;
+    std::vector<std::array<double, 2>> gps_route;
+    std::vector<carview::MinimapEllipse> ellipses;
+  };
+  struct Result {
+    uint64_t rtt_id = 0u;
+    uint32_t dim = 0u;
+    uint32_t upload_w = 0u;
+    uint32_t upload_h = 0u;
+    uint32_t vx = 0u;
+    uint32_t vy = 0u;
+    bool embed_in_canvas = false;
+    bool in_race = false;
+    double fx = 0.0;
+    double fz = 0.0;
+    float hdg = 0.0f;
+    uint64_t content_sig = 0u;
+    std::vector<uint8_t> rgba;
+  };
+
+  std::mutex mtx;
+  std::condition_variable cv;
+  std::thread thread;
+  bool stop = false;
+  bool pending = false;
+  bool running = false;
+  bool ready = false;
+  Job job;
+  Result result;
+
+  void start() {
+    if (thread.joinable()) return;
+    stop = pending = running = ready = false;
+    thread = std::thread([this]() { run_loop(); });
+  }
+
+  void shutdown() {
+    if (!thread.joinable()) return;
+    {
+      std::lock_guard<std::mutex> lk(mtx);
+      stop = true;
+      pending = false;
+    }
+    cv.notify_one();
+    thread.join();
+    ready = running = false;
+  }
+
+  void run_loop() {
+    std::vector<uint8_t> scratch;
+    for (;;) {
+      Job j;
+      {
+        std::unique_lock<std::mutex> lk(mtx);
+        cv.wait(lk, [this]() { return stop || pending; });
+        if (stop) return;
+        j = std::move(job);
+        pending = false;
+        running = true;
+      }
+      bool ok = false;
+      if (j.hud) {
+        ok = j.hud->render_custom_map_rgba(j.fx, j.fz, j.hdg, j.range_m, j.dim, scratch, j.blips, j.gps_route,
+                                           j.ellipses, j.in_race);
+      }
+      {
+        std::lock_guard<std::mutex> lk(mtx);
+        running = false;
+        if (!stop && ok && scratch.size() == size_t(j.dim) * size_t(j.dim) * 4u) {
+          result.rtt_id = j.rtt_id;
+          result.dim = j.dim;
+          result.upload_w = j.upload_w;
+          result.upload_h = j.upload_h;
+          result.vx = j.vx;
+          result.vy = j.vy;
+          result.embed_in_canvas = j.embed_in_canvas;
+          result.in_race = j.in_race;
+          result.fx = j.fx;
+          result.fz = j.fz;
+          result.hdg = j.hdg;
+          result.content_sig = j.content_sig;
+          result.rgba.swap(scratch);
+          ready = true;
+        }
+      }
+    }
+  }
+};
+
 ForzaTechUi4CustomBridge::ForzaTechUi4CustomBridge() = default;
 ForzaTechUi4CustomBridge::~ForzaTechUi4CustomBridge() {
   shutdown();
 }
 
+void ForzaTechUi4CustomBridge::stop_async_map_worker() {
+  if (async_map_) async_map_->shutdown();
+}
+
 void ForzaTechUi4CustomBridge::shutdown() {
+  stop_async_map_worker();
   for (auto& [id, slot] : movies_) {
     if (slot.player) slot.player->close();
   }
@@ -127,6 +240,7 @@ void ForzaTechUi4CustomBridge::prewarm_map(carview::ShiftFixedFuncUiExecutor& ex
 
 void ForzaTechUi4CustomBridge::attach(carview::ShiftFixedFuncUiExecutor& exec, const shift::vfs::VirtualFileSystem* vfs,
                                       const ForzaTechHud* hud) {
+  if (hud_ != hud) stop_async_map_worker();
   if (cached_map_exec_ != &exec) {
     cached_map_exec_ = nullptr;
     cached_map_view_ = VK_NULL_HANDLE;
@@ -198,6 +312,69 @@ void fill_fallback_minimap_rgba(std::vector<uint8_t>& rgba, uint32_t dim) {
 
 }  // namespace
 
+void ForzaTechUi4CustomBridge::upload_and_cache_map(carview::ShiftFixedFuncUiExecutor& exec, VkCommandBuffer cmd,
+                                                    uint64_t rtt_id, uint32_t cache_dim, uint32_t upload_w,
+                                                    uint32_t upload_h, uint32_t vx, uint32_t vy, uint32_t dim,
+                                                    bool embed_in_canvas, bool is_fm4_inline, float fm4_x, float fm4_y,
+                                                    uint32_t fm4_w, uint32_t fm4_h, float fm4_alpha, double fx,
+                                                    double fz, float hdg, uint64_t content_sig, bool in_race,
+                                                    const std::vector<uint8_t>& pixels) {
+  // render_custom_map_rgba pre-linearizes into linear RGBA8 (is_srgb=false) for single sqrt() encode in ui4_ff.frag.
+  // Invalidate cached view prior to resize/re-upload so a failed upload never re-binds a retired view.
+  if (cached_map_exec_ == &exec && (cached_map_rtt_id_ != rtt_id || cached_map_dim_ != cache_dim ||
+                                    cached_map_cw_ != upload_w || cached_map_ch_ != upload_h)) {
+    cached_map_view_ = VK_NULL_HANDLE;
+  }
+  VkImageView view = VK_NULL_HANDLE;
+  const bool uploaded = embed_in_canvas
+                            ? exec.upload_external_rgba_subrect_cmd(cmd, rtt_id, upload_w, upload_h, vx, vy, dim, dim,
+                                                                    pixels, &view, /*is_srgb=*/false)
+                            : exec.upload_external_rgba_cmd(cmd, rtt_id, upload_w, upload_h, pixels, &view,
+                                                            /*is_srgb=*/false);
+  if (uploaded && view) {
+    exec.set_active_custom_view(6u, view);
+    exec.set_persistent_custom_view(6u, view);
+    if (is_fm4_inline) exec.set_inline_custom_map_quad(view, fm4_x, fm4_y, float(fm4_w), float(fm4_h), fm4_alpha);
+    cached_map_exec_ = &exec;
+    cached_map_view_ = view;
+    cached_map_rtt_id_ = rtt_id;
+    cached_map_x_ = fx;
+    cached_map_z_ = fz;
+    cached_map_hdg_ = hdg;
+    cached_map_dim_ = cache_dim;
+    cached_map_cw_ = upload_w;
+    cached_map_ch_ = upload_h;
+    cached_map_sig_ = content_sig;
+    cached_map_in_race_ = in_race;
+    cached_map_age_s_ = 0.0f;
+    ++map_renders_;
+  } else {
+    cached_map_exec_ = nullptr;
+    cached_map_view_ = VK_NULL_HANDLE;
+  }
+}
+
+bool ForzaTechUi4CustomBridge::drain_async_map_result(carview::ShiftFixedFuncUiExecutor& exec, VkCommandBuffer cmd,
+                                                      uint64_t rtt_id, uint32_t cache_dim, uint32_t dim,
+                                                      uint32_t upload_w, uint32_t upload_h) {
+  if (!async_map_) return false;
+  AsyncMapWorker::Result res{};
+  {
+    std::lock_guard<std::mutex> lk(async_map_->mtx);
+    if (!async_map_->ready || async_map_->result.rtt_id != rtt_id || async_map_->result.dim != dim ||
+        async_map_->result.upload_w != upload_w || async_map_->result.upload_h != upload_h) {
+      return false;
+    }
+    res = std::move(async_map_->result);
+    async_map_->ready = false;
+  }
+  map_rgba_scratch_.swap(res.rgba);
+  upload_and_cache_map(exec, cmd, res.rtt_id, cache_dim, res.upload_w, res.upload_h, res.vx, res.vy, res.dim,
+                       res.embed_in_canvas, false, 0.0f, 0.0f, 0u, 0u, 1.0f, res.fx, res.fz, res.hdg, res.content_sig,
+                       res.in_race, map_rgba_scratch_);
+  return true;
+}
+
 void ForzaTechUi4CustomBridge::handle_map(carview::ShiftFixedFuncUiExecutor& exec, VkCommandBuffer cmd,
                                           const ShiftUi4CmdCustomMap& cm, const ShiftUi4CustomMapExt* ext,
                                           uint32_t target_w, uint32_t target_h) {
@@ -235,7 +412,6 @@ void ForzaTechUi4CustomBridge::handle_map(carview::ShiftFixedFuncUiExecutor& exe
   const uint32_t cache_dim = is_fm4_inline ? fm4_w : dim;
   const uint32_t vx = (std::isfinite(raw_x) && raw_x >= 0.0f) ? uint32_t(raw_x) : 0u;
   const uint32_t vy = (std::isfinite(raw_y) && raw_y >= 0.0f) ? uint32_t(raw_y) : 0u;
-
   const uint64_t rtt_id =
       (ext && ext->rtt_stable_id != 0u) ? ext->rtt_stable_id : (0x4D41505254000000ull | uint64_t(cm.map_id));
 
@@ -245,29 +421,55 @@ void ForzaTechUi4CustomBridge::handle_map(carview::ShiftFixedFuncUiExecutor& exe
   bool in_race = false;
   const uint64_t content_sig = collect_hud_map_inputs(hud_state_, in_race, blips, gps_route, ellipses);
 
-#ifdef __ANDROID__
-  const bool cadence_hit =
-      (raw_w < 640.0f && cached_map_exec_ == &exec && cached_map_view_ != VK_NULL_HANDLE &&
-       cached_map_rtt_id_ == rtt_id && cached_map_dim_ == cache_dim && cached_map_cw_ == upload_w &&
-       cached_map_ch_ == upload_h && cached_map_in_race_ == in_race && cached_map_age_s_ < 0.033f);
-  const double pos_eps = (raw_w < 640.0f) ? 1.2 : 0.25;
-  const float hdg_eps = (raw_w < 640.0f) ? 0.015f : 0.005f;
-#else
-  constexpr bool cadence_hit = false;
-  constexpr double pos_eps = 0.25;
-  constexpr float hdg_eps = 0.005f;
-#endif
-  const bool cache_hit =
-      cadence_hit || (cached_map_exec_ == &exec && cached_map_view_ != VK_NULL_HANDLE && cached_map_rtt_id_ == rtt_id &&
-                      cached_map_dim_ == cache_dim && cached_map_cw_ == upload_w && cached_map_ch_ == upload_h &&
-                      cached_map_sig_ == content_sig && std::fabs(fx - cached_map_x_) < pos_eps &&
-                      std::fabs(fz - cached_map_z_) < pos_eps && std::fabs(hdg - cached_map_hdg_) < hdg_eps);
-  if (cache_hit) {
-    exec.set_active_custom_view(6u, cached_map_view_);
-    exec.set_persistent_custom_view(6u, cached_map_view_);
-    if (is_fm4_inline)
-      exec.set_inline_custom_map_quad(cached_map_view_, fm4_x, fm4_y, float(fm4_w), float(fm4_h), fm4_alpha);
-    ++map_renders_;
+  const bool same_target =
+      (cached_map_exec_ == &exec && cached_map_view_ != VK_NULL_HANDLE && cached_map_rtt_id_ == rtt_id &&
+       cached_map_dim_ == cache_dim && cached_map_cw_ == upload_w && cached_map_ch_ == upload_h);
+  // Drain completed async minimap raster from the background worker in-band (< 0.1 ms GPU copy).
+  const bool drained_async = (!is_fm4_inline && raw_w < 640.0f) &&
+                             drain_async_map_result(exec, cmd, rtt_id, cache_dim, dim, upload_w, upload_h);
+
+  const bool pos_still = (std::fabs(fx - cached_map_x_) < 0.25 && std::fabs(fz - cached_map_z_) < 0.25 &&
+                          std::fabs(hdg - cached_map_hdg_) < 0.005f);
+  const bool cache_hit = same_target && cached_map_sig_ == content_sig && pos_still;
+  if (same_target && (cache_hit || (!is_fm4_inline && raw_w < 640.0f && hud_ && cmd != VK_NULL_HANDLE))) {
+    // Offload steady-state freeroam minimap CPU rasterization off SUBMISSION_WORKER so ui4 map= stays < 0.2 ms.
+    if (!cache_hit && !is_fm4_inline && raw_w < 640.0f && hud_) {
+      if (!async_map_) async_map_ = std::make_unique<AsyncMapWorker>();
+      async_map_->start();
+      bool kick = false;
+      {
+        std::lock_guard<std::mutex> lk(async_map_->mtx);
+        if (!async_map_->running && !async_map_->pending) {
+          async_map_->job = {hud_,
+                             rtt_id,
+                             dim,
+                             upload_w,
+                             upload_h,
+                             vx,
+                             vy,
+                             embed_in_canvas,
+                             in_race,
+                             fx,
+                             fz,
+                             hdg,
+                             range_m,
+                             content_sig,
+                             std::move(blips),
+                             std::move(gps_route),
+                             std::move(ellipses)};
+          async_map_->pending = true;
+          kick = true;
+        }
+      }
+      if (kick) async_map_->cv.notify_one();
+    }
+    if (!drained_async) {
+      exec.set_active_custom_view(6u, cached_map_view_);
+      exec.set_persistent_custom_view(6u, cached_map_view_);
+      if (is_fm4_inline)
+        exec.set_inline_custom_map_quad(cached_map_view_, fm4_x, fm4_y, float(fm4_w), float(fm4_h), fm4_alpha);
+      ++map_renders_;
+    }
     return;
   }
 
@@ -281,39 +483,8 @@ void ForzaTechUi4CustomBridge::handle_map(carview::ShiftFixedFuncUiExecutor& exe
     if (is_fm4_inline) return;
     fill_fallback_minimap_rgba(map_rgba_scratch_, dim);
   }
-  // render_custom_map_rgba pre-linearizes into linear RGBA8 (is_srgb=false) for single sqrt() encode in ui4_ff.frag.
-  // Invalidate cached view prior to resize/re-upload so a failed upload never re-binds a retired view.
-  if (cached_map_exec_ == &exec && (cached_map_rtt_id_ != rtt_id || cached_map_dim_ != cache_dim ||
-                                    cached_map_cw_ != upload_w || cached_map_ch_ != upload_h)) {
-    cached_map_view_ = VK_NULL_HANDLE;
-  }
-  VkImageView view = VK_NULL_HANDLE;
-  const bool uploaded = embed_in_canvas
-                            ? exec.upload_external_rgba_subrect_cmd(cmd, rtt_id, upload_w, upload_h, vx, vy, dim, dim,
-                                                                    map_rgba_scratch_, &view, /*is_srgb=*/false)
-                            : exec.upload_external_rgba_cmd(cmd, rtt_id, upload_w, upload_h, map_rgba_scratch_, &view,
-                                                            /*is_srgb=*/false);
-  if (uploaded && view) {
-    exec.set_active_custom_view(6u, view);
-    exec.set_persistent_custom_view(6u, view);
-    if (is_fm4_inline) exec.set_inline_custom_map_quad(view, fm4_x, fm4_y, float(fm4_w), float(fm4_h), fm4_alpha);
-    cached_map_exec_ = &exec;
-    cached_map_view_ = view;
-    cached_map_rtt_id_ = rtt_id;
-    cached_map_x_ = fx;
-    cached_map_z_ = fz;
-    cached_map_hdg_ = hdg;
-    cached_map_dim_ = cache_dim;
-    cached_map_cw_ = upload_w;
-    cached_map_ch_ = upload_h;
-    cached_map_sig_ = content_sig;
-    cached_map_in_race_ = in_race;
-    cached_map_age_s_ = 0.0f;
-    ++map_renders_;
-  } else {
-    cached_map_exec_ = nullptr;
-    cached_map_view_ = VK_NULL_HANDLE;
-  }
+  upload_and_cache_map(exec, cmd, rtt_id, cache_dim, upload_w, upload_h, vx, vy, dim, embed_in_canvas, is_fm4_inline,
+                       fm4_x, fm4_y, fm4_w, fm4_h, fm4_alpha, fx, fz, hdg, content_sig, in_race, map_rgba_scratch_);
 }
 
 void ForzaTechUi4CustomBridge::handle_movie(carview::ShiftFixedFuncUiExecutor& exec, VkCommandBuffer cmd,

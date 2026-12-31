@@ -92,6 +92,7 @@ add_library(carview_render STATIC
   render/ui4_ff_executor_pipelines.cpp
   render/ui4_ff_executor_io.cpp
   render/ui4_ff_xds_upload.cpp
+  render/ui4_xds_async_decoder.cpp
   render/ui4_ff_map_pass.cpp
   render/ui4_ff_executor_draws.cpp
   render/ui4_ff_executor.cpp

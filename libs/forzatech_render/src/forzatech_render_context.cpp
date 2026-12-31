@@ -442,14 +442,21 @@ void update_scene_and_world_life(ShiftRenderContext& ctx, const ShiftFrameDesc& 
 void append_slow_vk_diag(const ShiftRenderContext& ctx, float vk_ms, float sc_ms, float ui4_ms, uint64_t os_before,
                          char* err_buf, size_t err_cap) {
   if (vk_ms < 8.0f) return;
-  char vk_diag[144]{};
+  char vk_diag[208]{};
   const auto ustats = ctx.ui4_ff_executor ? ctx.ui4_ff_executor->last_stats() : carview::Ui4FfExecStats{};
   const uint64_t os_delta = (ctx.ui4_ff_executor && ctx.ui4_ff_executor->oneshot_submit_count() >= os_before)
                                 ? (ctx.ui4_ff_executor->oneshot_submit_count() - os_before)
                                 : 0u;
-  std::snprintf(vk_diag, sizeof(vk_diag), "vk[sc=%.2f ui4=%.2f(ff=%u tx=%u mp=%u os=%llu)]", sc_ms, ui4_ms,
-                ustats.ff_mesh_draws, ustats.text_draws, ustats.custom_map_draws,
-                static_cast<unsigned long long>(os_delta));
+  if (ui4_ms >= 3.0f) {
+    std::snprintf(
+        vk_diag, sizeof(vk_diag), "vk[sc=%.2f ui4=%.2f(ff=%u tx=%u mp=%u os=%llu prep=%.1f pso=%.1f map=%.1f dr=%.1f)]",
+        sc_ms, ui4_ms, ustats.ff_mesh_draws, ustats.text_draws, ustats.custom_map_draws,
+        static_cast<unsigned long long>(os_delta), ustats.prep_ms, ustats.pso_ms, ustats.map_ms, ustats.draw_ms);
+  } else {
+    std::snprintf(vk_diag, sizeof(vk_diag), "vk[sc=%.2f ui4=%.2f(ff=%u tx=%u mp=%u os=%llu)]", sc_ms, ui4_ms,
+                  ustats.ff_mesh_draws, ustats.text_draws, ustats.custom_map_draws,
+                  static_cast<unsigned long long>(os_delta));
+  }
   if (err_buf && err_cap > 0u) {
     const size_t len = std::strlen(err_buf);
     if (len + 2u < err_cap) {

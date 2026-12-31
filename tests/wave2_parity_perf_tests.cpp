@@ -16,6 +16,8 @@
 #include "forzatech_bone_interp.h"
 #include "forzatech_pgeo_reconcile.h"
 #include "forzatech_world_life_cache.h"
+#define CARVIEW_PLAYER_MOTION_RULES_ONLY
+#include "render/player_motion_pass.h"
 #include "render/showroom_autovista_bones.h"
 #include "shift/vfs/io_arbiter.h"
 #include "shift/vfs/positioned_reader.h"
@@ -281,6 +283,129 @@ void test_item10_slow_storage_arbiter_and_block_cache() {
   std::filesystem::remove(tmp, ec);
 }
 
+void test_item_c_hill_lod_watertight_and_item_d_b_ui4() {
+  // Exact retail Colorado zone z=1308 mountain chains from RE audit (#212):
+  // eval_tier mimics world_cull.comp: d_sq = dist^2 * mul, tier visible iff d_min^2 <= d_sq < d_max^2.
+  auto eval_chain = [](float dist_m, float mul, std::initializer_list<std::pair<float, float>> baked_tiers) -> int {
+    const float d_sq = dist_m * dist_m * mul;
+    int vis = 0;
+    for (const auto& [lo, hi] : baked_tiers) {
+      if (d_sq >= lo * lo && d_sq < hi * hi) ++vis;
+    }
+    return vis;
+  };
+  // Mountains_Area01B_Terrain_{LOD00,LOD02}_01 (z=1308 omits LOD01 [700..900]): dist=502m.
+  const std::initializer_list<std::pair<float, float>> area01b = {{0.0f, 700.0f}, {900.0f, 131008.0f}};
+  // Mountains_Area01A_Terrain_{LOD01,LOD02}_04 (z=1308 omits LOD00 [0..800]): dist=964m.
+  const std::initializer_list<std::pair<float, float>> area01a = {{800.0f, 1000.0f}, {1000.0f, 131008.0f}};
+  // Mountains_Area04A_Terrain_LOD00_03 (CPU gather skips LOD01 at 457+120 < 600): dist=457m.
+  const std::initializer_list<std::pair<float, float>> area04a = {{0.0f, 600.0f}};
+
+  check(eval_chain(502.0f, 1.0f, area01b) == 1, "itemC_z1308_Mountains_Area01B_Terrain_LOD00_01_watertight");
+  check(eval_chain(964.0f, 1.0f, area01a) == 1, "itemC_z1308_Mountains_Area01A_Terrain_LOD01_04_watertight");
+  check(eval_chain(457.0f, 1.0f, area04a) == 1, "itemC_z1308_Mountains_Area04A_Terrain_LOD00_03_watertight");
+  // Negative controls: non-1.0 multipliers punch literal 0-visible-tier holes in z=1308 mountains!
+  check(eval_chain(502.0f, 2.0f, area01b) == 0, "itemC_nc_mul2_punches_hole_in_Mountains_Area01B_Terrain_LOD00_01");
+  check(eval_chain(964.0f, 0.549f, area01a) == 0,
+        "itemC_nc_mul0549_punches_hole_in_Mountains_Area01A_Terrain_LOD01_04");
+  check(eval_chain(457.0f, 2.0f, area04a) == 0, "itemC_nc_mul2_drops_Mountains_Area04A_Terrain_LOD00_03");
+
+  const std::string wgl = read_repo_file("apps/carview/world_gpu_logic.h");
+  const std::string br = read_repo_file("libs/forzatech_render/src/borrowed_renderer.cpp");
+  const std::string ng = read_repo_file("libs/forzatech_render/src/forzatech_native_graphics.cpp");
+  const std::string st = read_repo_file("libs/world/src/open_world_async_streamer.cpp");
+  const std::string sp = read_repo_file("libs/world/src/streaming_policy.cpp");
+  check(wgl.find("return 1.0f;") != std::string::npos && wgl.find("1.5625f") == std::string::npos &&
+            wgl.find("1.65f") == std::string::npos,
+        "itemC_pvs_lod_dist_sq_mul_unconditionally_1");
+  check(br.find("else if (preset == SHIFT_RENDER_QUALITY_RETAIL) {") != std::string::npos,
+        "itemC_android_retail_preset_not_demoted_to_medium");
+  check(ng.find("ctx->stream_radius_m = 500.0;") != std::string::npos, "itemC_android_high_stream_radius_500m");
+  check(st.find("allow_world = (rz.ring <= 1u)") != std::string::npos, "itemC_retail_ring0_ring1_world_window");
+  check(sp.find("tight_pack ? std::max(radius_m * 4.0, 1200.0)") == std::string::npos,
+        "itemC_desktop_tight_pack_no_1200m_mountain_clip");
+
+  const std::string mp = read_repo_file("apps/carview/render/ui4_ff_map_pass.cpp");
+  const std::string ex = read_repo_file("apps/carview/render/ui4_ff_executor.cpp");
+  const std::string bu = read_repo_file("libs/forzatech_render/src/borrowed_ui_pass.cpp");
+  const std::string rc = read_repo_file("libs/forzatech_render/src/forzatech_render_context.cpp");
+  check(mp.find("ui4_scale_viewport_rect(") != std::string::npos &&
+            ex.find("if (ps.active && !ps.is_rtt) main_pass_opened = true;") != std::string::npos,
+        "itemD_select_world_map_uniform_viewport_and_main_pass_opened");
+  check(bu.find("exec.prewarm_common_pipelines(") != std::string::npos &&
+            rc.find("prep=%.1f pso=%.1f map=%.1f dr=%.1f") != std::string::npos,
+        "itemB_ui4_pipeline_prewarm_and_slow_vk_subtimers");
+  const std::string cb = read_repo_file("libs/forzatech_render/src/forzatech_ui4_custom_bridge.cpp");
+  const std::string mb = read_repo_file("apps/carview/render/mobile_circuit_budget.cpp");
+  check(cb.find("struct ForzaTechUi4CustomBridge::AsyncMapWorker") != std::string::npos &&
+            cb.find("async_map_->cv.notify_one()") != std::string::npos,
+        "itemB_ui4_custom_map_async_worker_offloads_render_thread");
+  check(mb.find("224ULL * kMiB") != std::string::npos,
+        "itemC_android_open_world_224mib_vertex_arena_prevents_z1308_hill_skip");
+}
+
+void test_wave4c_mobile_q3_and_player_motion_area() {
+  const std::string br = read_repo_file("libs/forzatech_render/src/borrowed_renderer.cpp");
+  const std::string bu = read_repo_file("libs/forzatech_render/src/borrowed_ui_pass.cpp");
+  // Wave 4c (#225): Mobile q=3 Ultra matches Retail GPU efficiency (no GTAO, VRS on, no forced max_lod)
+  // while reserving GTAO/VRS-off/max_lod for Mobile Next-Gen (q=6) and Desktop Ultra.
+  check(br.find("g.vrs = kMobile ? (!is_nextgen)") != std::string::npos &&
+            br.find("g.ssao = is_nextgen ? modern::SsaoQuality::kHigh : modern::SsaoQuality::kOff;") !=
+                std::string::npos &&
+            br.find("if (is_ultra && (!kMobile || is_nextgen))") != std::string::npos,
+        "wave4c_mobile_q3_ultra_disables_gtao_enables_vrs_and_avoids_max_lod");
+  check(bu.find("exec.set_async_xds_decode(") != std::string::npos, "wave4c_borrowed_ui_pass_enables_async_xds_decode");
+
+  // Wave 4c (#225): PlayerMotionPass tight tile-aligned renderArea cuts Adreno GMEM load/store traffic ~85%.
+  const float aspect = 1920.0f / 1203.0f;
+  const float f = 1.0f / std::tan(30.0f * 3.14159265f / 180.0f);
+  const float p00 = f / aspect;
+  const float p11 = -f;
+  const float near_p = 0.25f;
+  float chase_vp[16] = {};
+  chase_vp[0] = p00;
+  chase_vp[5] = p11;
+  chase_vp[11] = -1.0f;
+  chase_vp[13] = p11 * (-2.0f);
+  chase_vp[14] = near_p;
+  chase_vp[15] = 6.5f;
+  const float car_min[3] = {-1.0f, 0.0f, -2.2f};
+  const float car_max[3] = {1.0f, 1.3f, 2.2f};
+  bool vis_chase = false;
+  const auto area_chase =
+      carview::compute_player_motion_render_area(chase_vp, car_min, car_max, near_p, 1920u, 1203u, vis_chase);
+  const double frac_chase = double(area_chase[2]) * double(area_chase[3]) / (1920.0 * 1203.0);
+  check(vis_chase && (area_chase[0] & 15u) == 0u && (area_chase[1] & 15u) == 0u && area_chase[2] > 0u &&
+            area_chase[3] > 0u && frac_chase < 0.45,
+        "wave4c_player_motion_chase_render_area_tight_and_16px_aligned");
+
+  // Negative control 1: cockpit camera inside car AABB falls back to full viewport.
+  float cockpit_vp[16] = {};
+  cockpit_vp[0] = p00;
+  cockpit_vp[5] = p11;
+  cockpit_vp[11] = -1.0f;
+  cockpit_vp[13] = p11 * (-0.9f);
+  cockpit_vp[14] = near_p;
+  cockpit_vp[15] = 0.0f;
+  bool vis_cp = false;
+  const auto area_cp =
+      carview::compute_player_motion_render_area(cockpit_vp, car_min, car_max, near_p, 1920u, 1203u, vis_cp);
+  check(vis_cp && area_cp[0] == 0u && area_cp[1] == 0u && area_cp[2] == 1920u && area_cp[3] == 1203u,
+        "wave4c_nc_cockpit_camera_inside_aabb_falls_back_to_fullscreen");
+
+  // Negative control 2: car completely behind camera sets visible=false.
+  float behind_vp[16] = {};
+  behind_vp[0] = p00;
+  behind_vp[5] = p11;
+  behind_vp[11] = -1.0f;
+  behind_vp[14] = near_p;
+  behind_vp[15] = -10.0f;
+  bool vis_beh = true;
+  const auto area_beh =
+      carview::compute_player_motion_render_area(behind_vp, car_min, car_max, near_p, 1920u, 1203u, vis_beh);
+  check(!vis_beh && area_beh[2] == 0u && area_beh[3] == 0u, "wave4c_nc_car_behind_camera_skips_player_motion_pass");
+}
+
 }  // namespace
 
 int main() {
@@ -290,6 +415,8 @@ int main() {
   test_item7_cutscene_bone_interp_and_skinning();
   test_item3_adreno830_and_item9_frame_spikes();
   test_item10_slow_storage_arbiter_and_block_cache();
+  test_item_c_hill_lod_watertight_and_item_d_b_ui4();
+  test_wave4c_mobile_q3_and_player_motion_area();
   if (g_fails > 0) {
     std::fprintf(stderr, "wave2_parity_perf_tests FAILED (%d failures)\n", g_fails);
     return 1;

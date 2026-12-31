@@ -161,6 +161,10 @@ struct OwnerCache {
   uint64_t desc_hits = 0u;
   uint64_t text_hits = 0u;
   uint64_t raw_xds_hits = 0u;
+  bool async_xds_enabled = false;
+  std::unique_ptr<Ui4XdsAsyncDecoder> async_xds;
+  uint64_t async_xds_enqueued = 0u;
+  uint64_t async_xds_drained = 0u;
 };
 
 std::mutex g_cache_mu;
@@ -373,6 +377,62 @@ bool is_preuploaded_upload(const ShiftFixedFuncUiExecutor* owner, uint32_t cmd_i
   return false;
 }
 
+void set_async_xds_enabled(const ShiftFixedFuncUiExecutor* owner, bool enabled,
+                           const shift::vfs::VirtualFileSystem* vfs, const Ui4AssetCodecs& codecs, bool bc_supported) {
+  auto* c = get_cache(owner, enabled);
+  if (!c) return;
+  c->async_xds_enabled = enabled;
+  if (!enabled) {
+    if (c->async_xds) c->async_xds->stop();
+    return;
+  }
+  if (!c->async_xds) c->async_xds = std::make_unique<Ui4XdsAsyncDecoder>();
+  if (vfs) c->async_xds->start(vfs, codecs, bc_supported);
+}
+
+bool is_async_xds_enabled(const ShiftFixedFuncUiExecutor* owner) {
+  auto* c = get_cache(owner, false);
+  return c && c->async_xds_enabled && c->async_xds && c->async_xds->running();
+}
+
+void sync_async_xds_source(const ShiftFixedFuncUiExecutor* owner, const shift::vfs::VirtualFileSystem* vfs,
+                           const Ui4AssetCodecs& codecs, bool bc_supported) {
+  auto* c = get_cache(owner, false);
+  if (!c || !c->async_xds_enabled) return;
+  if (!c->async_xds) c->async_xds = std::make_unique<Ui4XdsAsyncDecoder>();
+  if (vfs) {
+    c->async_xds->start(vfs, codecs, bc_supported);
+  } else {
+    c->async_xds->stop();
+  }
+}
+
+void stop_async_xds(const ShiftFixedFuncUiExecutor* owner) {
+  auto* c = get_cache(owner, false);
+  if (c && c->async_xds) c->async_xds->stop();
+}
+
+void enqueue_async_xds(const ShiftFixedFuncUiExecutor* owner, std::string_view norm_path, std::string_view raw_path) {
+  auto* c = get_cache(owner, false);
+  if (!c || !c->async_xds_enabled || !c->async_xds || !c->async_xds->running()) return;
+  if (!c->async_xds->is_pending(norm_path)) ++c->async_xds_enqueued;
+  c->async_xds->enqueue(norm_path, raw_path);
+}
+
+bool is_async_xds_pending(const ShiftFixedFuncUiExecutor* owner, std::string_view norm_path) {
+  auto* c = get_cache(owner, false);
+  return c && c->async_xds && c->async_xds->is_pending(norm_path);
+}
+
+void drain_async_xds(const ShiftFixedFuncUiExecutor* owner, size_t max_count, size_t max_bytes,
+                     std::vector<Ui4DecodedXdsResult>& out) {
+  out.clear();
+  auto* c = get_cache(owner, false);
+  if (!c || !c->async_xds) return;
+  c->async_xds->drain_completed(max_count, max_bytes, out);
+  c->async_xds_drained += out.size();
+}
+
 uint64_t desc_cache_hits(const ShiftFixedFuncUiExecutor* owner) {
   auto* c = get_cache(owner, false);
   return c ? c->desc_hits : 0u;
@@ -388,10 +448,26 @@ uint64_t raw_xds_cache_hits(const ShiftFixedFuncUiExecutor* owner) {
   return c ? c->raw_xds_hits : 0u;
 }
 
+uint64_t async_xds_enqueued_count(const ShiftFixedFuncUiExecutor* owner) {
+  auto* c = get_cache(owner, false);
+  return c ? c->async_xds_enqueued : 0u;
+}
+
+uint64_t async_xds_drained_count(const ShiftFixedFuncUiExecutor* owner) {
+  auto* c = get_cache(owner, false);
+  return c ? c->async_xds_drained : 0u;
+}
+
 void erase_owner(const ShiftFixedFuncUiExecutor* owner) {
-  if (!owner) return;
-  std::lock_guard<std::mutex> lk(g_cache_mu);
-  g_caches.erase(owner);
+  std::unique_ptr<OwnerCache> doomed;
+  {
+    std::lock_guard<std::mutex> lk(g_cache_mu);
+    if (auto it = g_caches.find(owner); it != g_caches.end()) {
+      doomed = std::move(it->second);
+      g_caches.erase(it);
+    }
+  }
+  doomed.reset();
 }
 
 }  // namespace carview::ui4_ff_exec_cache

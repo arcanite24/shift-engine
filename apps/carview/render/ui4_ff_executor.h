@@ -42,6 +42,7 @@ struct Ui4FfExecStats {
   uint32_t unresolved_fonts = 0;
   uint32_t invalid_records = 0;
   uint32_t depth_clears = 0;
+  float prep_ms = 0.0f, pso_ms = 0.0f, map_ms = 0.0f, draw_ms = 0.0f;
 };
 
 struct Ui4FfCustomCallbacks {
@@ -97,19 +98,18 @@ class ShiftFixedFuncUiExecutor {
 
   ShiftFixedFuncUiExecutor();
   ~ShiftFixedFuncUiExecutor();
-
   ShiftFixedFuncUiExecutor(const ShiftFixedFuncUiExecutor&) = delete;
   ShiftFixedFuncUiExecutor& operator=(const ShiftFixedFuncUiExecutor&) = delete;
-
   bool init(VkDevice device, VkPhysicalDevice phys, VmaAllocator_T* allocator, VkQueue queue, uint32_t queue_family,
             VkFormat default_color_format, std::string& error, std::mutex* queue_mutex = nullptr);
   void shutdown();
   bool is_initialized() const { return initialized_; }
-
   void set_vfs(const shift::vfs::VirtualFileSystem* vfs);
   void set_asset_codecs(Ui4AssetCodecs codecs);
   void set_queue_lock_hooks(Ui4QueueLockHooks hooks) { queue_hooks_ = hooks; }
   void set_pipeline_cache(VkPipelineCache cache);
+  void set_async_xds_decode(bool enable);
+  void prewarm_common_pipelines(VkFormat main_color_format);
   void set_fm4_alpha_sq(bool enable) { fm4_alpha_sq_ = enable; }
   bool fm4_alpha_sq() const { return fm4_alpha_sq_; }
   void set_vfont_straight_grad_clamp(bool enable) { vfont_straight_grad_clamp_ = enable; }
@@ -211,6 +211,9 @@ class ShiftFixedFuncUiExecutor {
   bool upload_rgba_image_inband(VkCommandBuffer cmd, uint32_t w, uint32_t h, std::span<const uint8_t> rgba,
                                 VkFormat fmt, GpuTex& out);
   bool upload_xds_blocks_tex(const Ui4XdsBlocks& blocks, GpuTex& out);
+  void drain_async_xds_uploads();
+  VkImageView resolve_vfs_xds_miss(std::string_view raw_path, const std::string& norm, bool pass_gamma2,
+                                   bool* out_is_pwl_srgb);
   void preupload_stream_textures(VkCommandBuffer cmd, const ShiftUi4FixedFuncCommandStream& stream);
   bool ensure_depth_stencil(uint32_t ds_idx, uint32_t w, uint32_t h,
                             VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT);
@@ -345,6 +348,7 @@ class ShiftFixedFuncUiExecutor {
 
   std::unordered_map<Ui4FfPipelineKey, VkPipeline, Ui4FfPipelineKeyHash> pipelines_;
   GpuTex white_tex_{};
+  GpuTex transparent_tex_{};
   GpuTex cjk_tex_{};
   GpuTex oracle_tex_{};
   struct DepthStencilTex {
@@ -368,7 +372,6 @@ class ShiftFixedFuncUiExecutor {
   std::array<DepthStencilTex, kTotalSlots> ds_{};
   std::array<MsaaColorTex, kTotalSlots> msaa_color_{};
   std::array<MsaaColorTex, kTotalSlots> msaa_bg_{};
-
   struct UiTexZipMount {
     std::string mount_prefix;
     std::unique_ptr<shift::vfs::StreamingZipArchive> zip;
@@ -384,7 +387,6 @@ class ShiftFixedFuncUiExecutor {
   uint64_t last_digital_gauge_rtt_id_ = 0u;
   std::unordered_map<uint64_t, uint32_t> rtt_group_map_;
   uint32_t next_rtt_group_id_ = 100u;
-
   Ui4RttPass rtt_;
   Ui4AssetCodecs asset_codecs_{};
   Ui4VFontGpuCache vfont_cache_;

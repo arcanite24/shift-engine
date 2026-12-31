@@ -177,7 +177,7 @@
       "max_capture_lambda_loc": 70
     },
     "apps/carview/renderer_modern_record.cpp": {
-      "max_loc": 911,
+      "max_loc": 910,
       "max_func_loc": 307,
       "max_capture_lambda_loc": 44
     },
@@ -284,8 +284,8 @@
       "max_nesting": 7
     },
     "apps/carview/showroom_world_gpu.cpp": {
-      "max_loc": 1454,
-      "max_func_loc": 280
+      "max_loc": 1437,
+      "max_func_loc": 263
     },
     "apps/carview/showroom_world_stream.cpp": {
       "max_loc": 922,

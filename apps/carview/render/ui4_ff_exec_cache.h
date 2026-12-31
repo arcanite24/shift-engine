@@ -12,6 +12,7 @@
 #include <string_view>
 
 #include "render/ui4_ff_vfont_gpu.h"
+#include "render/ui4_xds_async_decoder.h"
 #include "shift/forzatech_ui4_stream_wire.h"
 
 namespace carview {
@@ -67,10 +68,23 @@ void clear_preuploaded_uploads(const ShiftFixedFuncUiExecutor* owner);
 void mark_preuploaded_upload(const ShiftFixedFuncUiExecutor* owner, uint32_t cmd_index);
 bool is_preuploaded_upload(const ShiftFixedFuncUiExecutor* owner, uint32_t cmd_index);
 
+void set_async_xds_enabled(const ShiftFixedFuncUiExecutor* owner, bool enabled,
+                           const shift::vfs::VirtualFileSystem* vfs, const Ui4AssetCodecs& codecs, bool bc_supported);
+bool is_async_xds_enabled(const ShiftFixedFuncUiExecutor* owner);
+void sync_async_xds_source(const ShiftFixedFuncUiExecutor* owner, const shift::vfs::VirtualFileSystem* vfs,
+                           const Ui4AssetCodecs& codecs, bool bc_supported);
+void stop_async_xds(const ShiftFixedFuncUiExecutor* owner);
+void enqueue_async_xds(const ShiftFixedFuncUiExecutor* owner, std::string_view norm_path, std::string_view raw_path);
+bool is_async_xds_pending(const ShiftFixedFuncUiExecutor* owner, std::string_view norm_path);
+void drain_async_xds(const ShiftFixedFuncUiExecutor* owner, size_t max_count, size_t max_bytes,
+                     std::vector<Ui4DecodedXdsResult>& out);
+
 // Diagnostic counters for regression tests.
 uint64_t desc_cache_hits(const ShiftFixedFuncUiExecutor* owner);
 uint64_t text_cache_hits(const ShiftFixedFuncUiExecutor* owner);
 uint64_t raw_xds_cache_hits(const ShiftFixedFuncUiExecutor* owner);
+uint64_t async_xds_enqueued_count(const ShiftFixedFuncUiExecutor* owner);
+uint64_t async_xds_drained_count(const ShiftFixedFuncUiExecutor* owner);
 
 void erase_owner(const ShiftFixedFuncUiExecutor* owner);
 

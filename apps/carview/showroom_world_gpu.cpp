@@ -670,14 +670,7 @@ bool Showroom::place_world_arena(StagedWorld& st, std::vector<WorldGpu::Copy>& v
         arena_lru_.reset(cap_v, cap_i);
         vertex_copies.clear(), index_copies.clear(), st.uploaded_keys.clear();
         std::fill(placed.begin(), placed.end(), nullptr);
-        std::vector<size_t> order(st.draws.size());
-        for (size_t i = 0; i < st.draws.size(); ++i) order[i] = i;
-        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
-          const auto &da = st.draws[a], &db = st.draws[b];
-          const float ax = 0.5f * (da.box_min[0] + da.box_max[0]), az = 0.5f * (da.box_min[2] + da.box_max[2]);
-          const float bx = 0.5f * (db.box_min[0] + db.box_max[0]), bz = 0.5f * (db.box_min[2] + db.box_max[2]);
-          return (ax * ax + az * az) < (bx * bx + bz * bz);
-        });
+        const auto order = world_arena_swap::build_tight_arena_draw_order(st.draws, st.prop_spans);
         size_t skipped = 0;
         for (size_t idx : order) {
           auto& d = st.draws[idx];
@@ -782,17 +775,7 @@ bool Showroom::place_world_arena(StagedWorld& st, std::vector<WorldGpu::Copy>& v
       index_copies.clear();
       st.uploaded_keys.clear();
       std::fill(placed.begin(), placed.end(), nullptr);
-      std::vector<size_t> order(st.draws.size());
-      for (size_t i = 0; i < st.draws.size(); ++i) order[i] = i;
-      std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
-        const auto& da = st.draws[a];
-        const auto& db = st.draws[b];
-        const float ax = 0.5f * (da.box_min[0] + da.box_max[0]);
-        const float az = 0.5f * (da.box_min[2] + da.box_max[2]);
-        const float bx = 0.5f * (db.box_min[0] + db.box_max[0]);
-        const float bz = 0.5f * (db.box_min[2] + db.box_max[2]);
-        return (ax * ax + az * az) < (bx * bx + bz * bz);
-      });
+      const auto order = world_arena_swap::build_tight_arena_draw_order(st.draws, st.prop_spans);
       size_t skipped = 0;
       for (size_t idx : order) {
         auto& d = st.draws[idx];

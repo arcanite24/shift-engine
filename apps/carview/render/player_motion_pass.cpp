@@ -354,6 +354,7 @@ bool PlayerMotionPass::record(const Renderer* r, VkCommandBuffer cmd, const Play
   State& st = *it->second;
   Showroom& sr = *st.sr;
   if (!sr.draw_car_) return true;
+  if (p.area_w == 0u || p.area_h == 0u) return true;
   if (!sr.frame_set_ || !ensure_ready(st, sr, p)) return false;
 
   const uint32_t slot = p.frame_slot % Renderer::kFramesInFlight;
@@ -394,17 +395,20 @@ bool PlayerMotionPass::record(const Renderer* r, VkCommandBuffer cmd, const Play
   depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
   depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
   depth.storeOp = VK_ATTACHMENT_STORE_OP_NONE;
+  const VkRect2D area{{int32_t(p.area_x), int32_t(p.area_y)},
+                      {std::min(p.area_w, p.width - std::min(p.area_x, p.width)),
+                       std::min(p.area_h, p.height - std::min(p.area_y, p.height))}};
+  if (area.extent.width == 0u || area.extent.height == 0u) return true;
   VkRenderingInfo rend{VK_STRUCTURE_TYPE_RENDERING_INFO};
-  rend.renderArea = {{0, 0}, {p.width, p.height}};
+  rend.renderArea = area;
   rend.layerCount = 1;
   rend.colorAttachmentCount = 1;
   rend.pColorAttachments = &col;
   rend.pDepthAttachment = &depth;
   vkCmdBeginRendering(cmd, &rend);
   VkViewport vp{0.0f, 0.0f, float(p.width), float(p.height), 0.0f, 1.0f};
-  VkRect2D sc{{0, 0}, {p.width, p.height}};
   vkCmdSetViewport(cmd, 0, 1, &vp);
-  vkCmdSetScissor(cmd, 0, 1, &sc);
+  vkCmdSetScissor(cmd, 0, 1, &area);
   const float sign = p.reverse_z ? 1.0f : -1.0f;
   vkCmdSetDepthBias(cmd, sign * 12.0f, 0.0f, sign * 2.0f);
 

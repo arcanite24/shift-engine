@@ -51,6 +51,8 @@ class ForzaTechUi4CustomBridge {
                          const ShiftDrivingHudState* hud_state = nullptr);
   // Pre-warms kind=6 minimap RTT before the first HUD draw so Frame-1 cold-start has 0 unresolved textures.
   void prewarm_map(carview::ShiftFixedFuncUiExecutor& exec, uint32_t canvas_w, uint32_t canvas_h);
+  // Stops & joins the async minimap worker before mutating ForzaTechHud state (e.g. world reload).
+  void stop_async_map_worker();
   void shutdown();
 
   uint32_t map_renders() const { return map_renders_; }
@@ -63,7 +65,15 @@ class ForzaTechUi4CustomBridge {
     std::unique_ptr<carview::FmvPlayer> player;
     bool loop = false;
   };
+  struct AsyncMapWorker;
 
+  void upload_and_cache_map(carview::ShiftFixedFuncUiExecutor& exec, VkCommandBuffer cmd, uint64_t rtt_id,
+                            uint32_t cache_dim, uint32_t upload_w, uint32_t upload_h, uint32_t vx, uint32_t vy,
+                            uint32_t dim, bool embed_in_canvas, bool is_fm4_inline, float fm4_x, float fm4_y,
+                            uint32_t fm4_w, uint32_t fm4_h, float fm4_alpha, double fx, double fz, float hdg,
+                            uint64_t content_sig, bool in_race, const std::vector<uint8_t>& pixels);
+  bool drain_async_map_result(carview::ShiftFixedFuncUiExecutor& exec, VkCommandBuffer cmd, uint64_t rtt_id,
+                              uint32_t cache_dim, uint32_t dim, uint32_t upload_w, uint32_t upload_h);
   void handle_map(carview::ShiftFixedFuncUiExecutor& exec, VkCommandBuffer cmd, const ShiftUi4CmdCustomMap& cm,
                   const ShiftUi4CustomMapExt* ext, uint32_t target_w, uint32_t target_h);
   void handle_movie(carview::ShiftFixedFuncUiExecutor& exec, VkCommandBuffer cmd, const ShiftUi4CmdCustomMovie& cm,
@@ -96,6 +106,7 @@ class ForzaTechUi4CustomBridge {
   uint32_t map_renders_ = 0u;
   uint32_t movie_renders_ = 0u;
   uint32_t present_renders_ = 0u;
+  std::unique_ptr<AsyncMapWorker> async_map_;
 };
 
 }  // namespace shift::forzatech_render

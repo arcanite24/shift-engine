@@ -526,59 +526,9 @@ VkImageView ShiftFixedFuncUiExecutor::resolve_texture_view(const ShiftUi4Texture
     return ++stats_.unresolved_textures, white_tex_.view;
   }
 
-  const std::array<std::string, 4> probes = {
-      norm,
-      "media/ui/textures/" + norm,
-      "media/ui/textures/horizon/" + norm,
-      "media/ui/" + norm,
-  };
-  std::vector<uint8_t> raw_bytes;
-  for (const auto& p : probes) {
-    if (vfs_->read_file(p, raw_bytes, nullptr) && !raw_bytes.empty()) break;
-    raw_bytes.clear();
-  }
-  if (raw_bytes.empty()) (void)read_ui_tex_from_zips(norm, raw_bytes);
-  if (raw_bytes.empty()) {
-    missing_vfs_textures_[norm] = true;
-    ++stats_.unresolved_textures;
-    shift::core::render_session_ledger().record_in_context(6u, norm, "missing_vfs_xds");
-    return white_tex_.view;
-  }
-
-  // Upload native GPU BC1..BC5 (+ full mip chain + exact swizzle) when supported so block interpolation
-  // matches Xenos/hardware BC decompression bit-for-bit; otherwise CPU-decode to R8G8B8A8_UNORM.
-  GpuTex tex{};
-  bool xds_srgb = false;
-  bool uploaded = false;
-  if (bc_supported_ && asset_codecs_.decode_xds_blocks) {
-    Ui4XdsBlocks blocks{};
-    if (asset_codecs_.decode_xds_blocks(raw_bytes, blocks) && blocks.bc_format >= 1u && blocks.bc_format <= 5u &&
-        upload_xds_blocks_tex(blocks, tex)) {
-      xds_srgb = blocks.is_srgb;
-      uploaded = true;
-    }
-  }
-  if (!uploaded) {
-    uint32_t dec_w = 0u, dec_h = 0u;
-    std::vector<uint8_t> dec_rgba;
-    if (!asset_codecs_.decode_xds || !asset_codecs_.decode_xds(raw_bytes, dec_w, dec_h, dec_rgba) || dec_rgba.empty()) {
-      missing_vfs_textures_[norm] = true;
-      ++stats_.unresolved_textures;
-      shift::core::render_session_ledger().record_in_context(6u, norm, "xds_decode_failed");
-      return white_tex_.view;
-    }
-    xds_srgb = (asset_codecs_.is_xds_srgb && asset_codecs_.is_xds_srgb(raw_bytes));
-    if (!upload_rgba_image(dec_w, dec_h, dec_rgba, VK_FORMAT_R8G8B8A8_UNORM, tex)) {
-      ++stats_.unresolved_textures;
-      return white_tex_.view;
-    }
-  }
-  tex.is_srgb = xds_srgb;
-  if (out_is_pwl_srgb) *out_is_pwl_srgb = (ref.is_srgb != 0u) || (pass_gamma2 && xds_srgb);
-  const VkImageView view = tex.view;
-  vfs_textures_.emplace(norm, tex);
-  ui4_ff_exec_cache::store_raw_xds(this, raw_path, view, xds_srgb, false);
-  return view;
+  VkImageView v = resolve_vfs_xds_miss(raw_path, norm, pass_gamma2, out_is_pwl_srgb);
+  if (out_is_pwl_srgb && ref.is_srgb != 0u) *out_is_pwl_srgb = true;
+  return v;
 }
 
 bool ShiftFixedFuncUiExecutor::readback_target_rgba(VkImage src_image, VkImageLayout src_layout, uint32_t width,

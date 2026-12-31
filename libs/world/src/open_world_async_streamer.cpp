@@ -685,7 +685,7 @@ void OpenWorldStreamCache::gather_hex_pvs_zones(const shift::vfs::StreamingZipAr
             }
           });
   for (const auto& [rz, resolved] : resolved_zones) {
-    const bool allow_world = (rz.ring <= 2u), allow_props = (rz.ring <= 4u), allow_secondary_pgeo = (rz.ring <= 5u);
+    const bool allow_world = (rz.ring <= 1u), allow_props = (rz.ring <= 4u), allow_secondary_pgeo = (rz.ring <= 5u);
     auto cz = impl_->get_or_load_pvsz(bin_zip, resolved);
     if (!cz || !cz->valid) continue;
     if (!cz->is_legacy) {

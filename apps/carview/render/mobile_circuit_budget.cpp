@@ -18,7 +18,16 @@ MobileCircuitBudgetPlan plan_mobile_circuit_budget(uint64_t device_local_bytes, 
   p.dyn_env_mips = low_memory_mode ? 7u : 8u;
 
   if (!monolithic_circuit) {
-    p.vertex_arena_bytes = low_memory_mode ? (64ULL * kMiB) : (96ULL * kMiB);
+    // Open-world Colorado (e.g. z=1308 Red Rock / Finley Dam @ r=500m) needs ~118 MiB vertices
+    // plus ~1.5-2x LRU overlap headroom during zone swaps (~180-224 MiB) so distant mountainsides
+    // are never skipped by the tight-arena fallback while tree billboards keep rendering.
+    if (device_local_bytes >= k6GiB) {
+      p.vertex_arena_bytes = low_memory_mode ? (144ULL * kMiB) : (224ULL * kMiB);
+    } else if (device_local_bytes >= k4GiB) {
+      p.vertex_arena_bytes = low_memory_mode ? (112ULL * kMiB) : (160ULL * kMiB);
+    } else {
+      p.vertex_arena_bytes = low_memory_mode ? (80ULL * kMiB) : (112ULL * kMiB);
+    }
     p.texture_lru_bytes = low_memory_mode ? (96ULL * kMiB) : (160ULL * kMiB);
     p.texture_lru_count = low_memory_mode ? 1024u : 1536u;
     p.texture_cap = low_memory_mode ? TextureCap::k512 : TextureCap::k1024;

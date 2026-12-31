@@ -1,8 +1,13 @@
 // Atomic world-arena swap state & prerace stream wait policy shared across Showroom and tests.
 #pragma once
 
+#include <algorithm>
+#include <cstdint>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
 
 namespace carview::world_arena_swap {
 
@@ -66,6 +71,28 @@ inline bool should_reject_partial_world_stub(size_t current_draws, size_t curren
   const bool has_populated_world = (current_draws > 100u || current_chunks > 64u);
   const bool is_tiny_stub = (incoming_chunks <= 16u && incoming_draws <= 64u);
   return has_populated_world && is_tiny_stub;
+}
+
+// Prioritizes world-space terrain/horizon draws ahead of placed props when a tight vertex arena
+// must drop excess draws, preventing distant mountainsides from vanishing behind floating trees.
+template <typename DrawT, typename PropSpanVecT>
+inline std::vector<size_t> build_tight_arena_draw_order(
+    const std::vector<DrawT>& draws, const std::vector<std::pair<uint64_t, PropSpanVecT>>& prop_spans) {
+  std::unordered_set<uint64_t> prop_keys;
+  prop_keys.reserve(prop_spans.size() * 2u + 8u);
+  for (const auto& [k, _] : prop_spans) prop_keys.insert(k);
+  std::vector<size_t> order(draws.size());
+  for (size_t i = 0; i < draws.size(); ++i) order[i] = i;
+  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+    const auto &da = draws[a], &db = draws[b];
+    const bool wa = (da.push.params[2] > 0.5f) || (prop_keys.count(da.key) == 0u);
+    const bool wb = (db.push.params[2] > 0.5f) || (prop_keys.count(db.key) == 0u);
+    if (wa != wb) return wa;
+    const float ax = 0.5f * (da.box_min[0] + da.box_max[0]), az = 0.5f * (da.box_min[2] + da.box_max[2]);
+    const float bx = 0.5f * (db.box_min[0] + db.box_max[0]), bz = 0.5f * (db.box_min[2] + db.box_max[2]);
+    return (ax * ax + az * az) < (bx * bx + bz * bz);
+  });
+  return order;
 }
 
 }  // namespace carview::world_arena_swap

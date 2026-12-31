@@ -11,8 +11,12 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <vector>
+
+#include "shift/core/session_ledger.h"
+#include "shift/vfs/vfs.h"
 
 namespace carview {
 namespace {
@@ -264,11 +268,114 @@ bool ShiftFixedFuncUiExecutor::upload_rgba_image_inband(VkCommandBuffer cmd, uin
   return true;
 }
 
+void ShiftFixedFuncUiExecutor::set_async_xds_decode(bool enable) {
+  ui4_ff_exec_cache::set_async_xds_enabled(this, enable, vfs_, asset_codecs_, bc_supported_);
+}
+
+void ShiftFixedFuncUiExecutor::drain_async_xds_uploads() {
+  if (!ui4_ff_exec_cache::is_async_xds_enabled(this)) return;
+  constexpr size_t kMaxUploadsPerFrame = 12u;
+  constexpr size_t kMaxUploadBytesPerFrame = 4u * 1024u * 1024u;
+  std::vector<Ui4DecodedXdsResult> ready;
+  ui4_ff_exec_cache::drain_async_xds(this, kMaxUploadsPerFrame, kMaxUploadBytesPerFrame, ready);
+  for (const auto& res : ready) {
+    if (vfs_textures_.find(res.norm_path) != vfs_textures_.end()) continue;
+    if (!res.ok) {
+      missing_vfs_textures_[res.norm_path] = true;
+      for (const auto& rp : res.raw_aliases) {
+        ui4_ff_exec_cache::store_raw_xds(this, rp, VK_NULL_HANDLE, false, true);
+      }
+      shift::core::render_session_ledger().record_in_context(6u, res.norm_path, "missing_vfs_xds");
+      continue;
+    }
+    GpuTex tex{};
+    bool uploaded = false;
+    if (res.has_blocks) {
+      uploaded = upload_xds_blocks_tex(res.blocks, tex);
+    } else if (res.width > 0u && res.height > 0u && !res.rgba.empty()) {
+      uploaded = upload_rgba_image(res.width, res.height, res.rgba, VK_FORMAT_R8G8B8A8_UNORM, tex);
+    }
+    if (!uploaded || !tex.view) {
+      ++stats_.unresolved_textures;
+      continue;
+    }
+    tex.is_srgb = res.is_srgb;
+    const VkImageView view = tex.view;
+    vfs_textures_.emplace(res.norm_path, tex);
+    for (const auto& rp : res.raw_aliases) {
+      ui4_ff_exec_cache::store_raw_xds(this, rp, view, res.is_srgb, false);
+    }
+  }
+}
+
+VkImageView ShiftFixedFuncUiExecutor::resolve_vfs_xds_miss(std::string_view raw_path, const std::string& norm,
+                                                           bool pass_gamma2, bool* out_is_pwl_srgb) {
+  if (ui4_ff_exec_cache::is_async_xds_enabled(this) && vfs_) {
+    ui4_ff_exec_cache::enqueue_async_xds(this, norm, raw_path);
+    if (out_is_pwl_srgb) *out_is_pwl_srgb = false;
+    return transparent_tex_.view ? transparent_tex_.view : white_tex_.view;
+  }
+  const std::array<std::string, 4> probes = {
+      norm,
+      "media/ui/textures/" + norm,
+      "media/ui/textures/horizon/" + norm,
+      "media/ui/" + norm,
+  };
+  std::vector<uint8_t> raw_bytes;
+  for (const auto& p : probes) {
+    if (vfs_->read_file(p, raw_bytes, nullptr) && !raw_bytes.empty()) break;
+    raw_bytes.clear();
+  }
+  if (raw_bytes.empty()) (void)read_ui_tex_from_zips(norm, raw_bytes);
+  if (raw_bytes.empty()) {
+    missing_vfs_textures_[norm] = true;
+    ++stats_.unresolved_textures;
+    shift::core::render_session_ledger().record_in_context(6u, norm, "missing_vfs_xds");
+    return white_tex_.view;
+  }
+
+  // Upload native GPU BC1..BC5 (+ full mip chain + exact swizzle) when supported so block interpolation
+  // matches Xenos/hardware BC decompression bit-for-bit; otherwise CPU-decode to R8G8B8A8_UNORM.
+  GpuTex tex{};
+  bool xds_srgb = false;
+  bool uploaded = false;
+  if (bc_supported_ && asset_codecs_.decode_xds_blocks) {
+    Ui4XdsBlocks blocks{};
+    if (asset_codecs_.decode_xds_blocks(raw_bytes, blocks) && blocks.bc_format >= 1u && blocks.bc_format <= 5u &&
+        upload_xds_blocks_tex(blocks, tex)) {
+      xds_srgb = blocks.is_srgb;
+      uploaded = true;
+    }
+  }
+  if (!uploaded) {
+    uint32_t dec_w = 0u, dec_h = 0u;
+    std::vector<uint8_t> dec_rgba;
+    if (!asset_codecs_.decode_xds || !asset_codecs_.decode_xds(raw_bytes, dec_w, dec_h, dec_rgba) || dec_rgba.empty()) {
+      missing_vfs_textures_[norm] = true;
+      ++stats_.unresolved_textures;
+      shift::core::render_session_ledger().record_in_context(6u, norm, "xds_decode_failed");
+      return white_tex_.view;
+    }
+    xds_srgb = (asset_codecs_.is_xds_srgb && asset_codecs_.is_xds_srgb(raw_bytes));
+    if (!upload_rgba_image(dec_w, dec_h, dec_rgba, VK_FORMAT_R8G8B8A8_UNORM, tex)) {
+      ++stats_.unresolved_textures;
+      return white_tex_.view;
+    }
+  }
+  tex.is_srgb = xds_srgb;
+  if (out_is_pwl_srgb) *out_is_pwl_srgb = pass_gamma2 && xds_srgb;
+  const VkImageView view = tex.view;
+  vfs_textures_.emplace(norm, tex);
+  ui4_ff_exec_cache::store_raw_xds(this, raw_path, view, xds_srgb, false);
+  return view;
+}
+
 void ShiftFixedFuncUiExecutor::preupload_stream_textures(VkCommandBuffer cmd,
                                                          const ShiftUi4FixedFuncCommandStream& stream) {
   ui4_ff_exec_cache::clear_preuploaded_uploads(this);
   if (!cmd || !stream.command_bytes || stream.command_bytes_size == 0u) return;
   preupload_cmd_ = cmd;
+  drain_async_xds_uploads();
   if (vfont_cache_.cjk_atlas_dirty()) sync_cjk_atlas_gpu();
 
   // Count per-stable_id inline RGBA uploads so single-occurrence uploads run in-band BEFORE

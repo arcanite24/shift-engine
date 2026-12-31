@@ -86,12 +86,28 @@ void test_negative_controls_and_android_cmake_flags() {
   constexpr uint64_t kGiB = 1ULL << 30;
   const carview::modern::CircuitMemoryDemand physics_track{1782u, 118ULL * kMiB, 112ULL * kMiB, 21500u, 2u};
 
-  // Negative control 1: legacy open-world Android cap (1,536 textures / 96 MiB vertex arena) FAILS PhysicsTrack!
-  const auto old_open_world_plan = carview::modern::plan_mobile_circuit_budget(8ULL * kGiB, false, false);
-  const auto old_fit = carview::modern::evaluate_mobile_circuit_fit(old_open_world_plan, physics_track);
-  check(
-      !old_fit.fits && old_fit.lru_thrash_risk && old_fit.vertex_arena_overflow && old_fit.estimated_skipped_draws > 0u,
-      "NC1: legacy 1,536-texture / 96 MiB open-world Android cap fails PhysicsTrack with thrash & skipped draws");
+  // Open-world Colorado z=1308 Red Rock / Finley Dam @ r=500m (118.1 MiB verts, 669 unique textures)
+  // must fit the 8 GiB Android open-world arena budget (224 MiB) with 0 skipped draws.
+  const carview::modern::CircuitMemoryDemand colorado_z1308{669u, 96ULL * kMiB, 119ULL * kMiB, 2488u, 2u};
+  const auto ow_8g = carview::modern::plan_mobile_circuit_budget(8ULL * kGiB, false, false);
+  const auto fit_co = carview::modern::evaluate_mobile_circuit_fit(ow_8g, colorado_z1308);
+  check(ow_8g.vertex_arena_bytes >= 224ULL * kMiB && fit_co.fits && fit_co.estimated_skipped_draws == 0u,
+        "8 GiB Android open-world arena (224 MiB) fits Colorado z=1308 (119 MiB) with 0 skipped draws");
+
+  // Negative control 1a: open-world Android texture LRU (1,536) still fails monolithic PhysicsTrack (1,782).
+  const auto ow_fit_pt = carview::modern::evaluate_mobile_circuit_fit(ow_8g, physics_track);
+  check(!ow_fit_pt.fits && ow_fit_pt.lru_thrash_risk,
+        "NC1a: open-world 1,536-texture cap fails monolithic PhysicsTrack (1,782 textures)");
+
+  // Negative control 1b: legacy 96 MiB / 1,536 cap overflows BOTH PhysicsTrack AND Colorado z=1308 (missing hills!).
+  auto legacy_96m = ow_8g;
+  legacy_96m.vertex_arena_bytes = 96ULL * kMiB;
+  const auto old_pt = carview::modern::evaluate_mobile_circuit_fit(legacy_96m, physics_track);
+  const auto old_co = carview::modern::evaluate_mobile_circuit_fit(legacy_96m, colorado_z1308);
+  check(!old_pt.fits && old_pt.lru_thrash_risk && old_pt.vertex_arena_overflow && old_pt.estimated_skipped_draws > 0u,
+        "NC1b: legacy 96 MiB / 1,536 cap fails PhysicsTrack with thrash & skipped draws");
+  check(!old_co.fits && old_co.vertex_arena_overflow && old_co.estimated_skipped_draws > 0u,
+        "NC1c: legacy 96 MiB cap overflows Colorado z=1308 and skips distant mountainside draws");
 
   // Negative control 2: bindless ceiling overflow (> 3,968 textures on Android kMaxTextures = 4,096) fails loudly.
   carview::modern::MobileCircuitBudgetPlan bad_bindless =

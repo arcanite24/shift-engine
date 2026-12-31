@@ -10,6 +10,7 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 
@@ -135,9 +136,10 @@ bool ShiftFixedFuncUiExecutor::init(VkDevice device, VkPhysicalDevice phys, VmaA
   }
 
   const uint8_t white_px[4] = {255u, 255u, 255u, 255u};
-  const uint8_t zero_r8[1] = {0u};
+  const uint8_t zero_px[4] = {0u, 0u, 0u, 0u};
   if (!upload_rgba_image(1u, 1u, white_px, VK_FORMAT_R8G8B8A8_UNORM, white_tex_) ||
-      !upload_rgba_image(1u, 1u, zero_r8, VK_FORMAT_R8_UNORM, cjk_tex_)) {
+      !upload_rgba_image(1u, 1u, zero_px, VK_FORMAT_R8G8B8A8_UNORM, transparent_tex_) ||
+      !upload_rgba_image(1u, 1u, std::span<const uint8_t>(zero_px, 1u), VK_FORMAT_R8_UNORM, cjk_tex_)) {
     error = "ShiftFixedFuncUiExecutor fallback texture upload failed";
     shutdown();
     return false;
@@ -177,9 +179,7 @@ void ShiftFixedFuncUiExecutor::shutdown() {
   persistent_custom_views_.fill(VK_NULL_HANDLE);
   last_digital_gauge_rtt_id_ = 0u;
   rtt_group_map_.clear();
-  destroy_tex(white_tex_);
-  destroy_tex(cjk_tex_);
-  destroy_tex(oracle_tex_);
+  destroy_tex(white_tex_), destroy_tex(transparent_tex_), destroy_tex(cjk_tex_), destroy_tex(oracle_tex_);
   for (uint32_t i = 0; i < kTotalSlots; ++i) {
     destroy_depth_stencil(i);
     destroy_msaa_slot(i);
@@ -237,12 +237,14 @@ void ShiftFixedFuncUiExecutor::set_vfs(const shift::vfs::VirtualFileSystem* vfs)
     vfs_ = vfs;
     ui_tex_zips_.clear(), ui_tex_zips_checked_ = false, missing_vfs_textures_.clear();
     ui4_ff_exec_cache::clear_raw_xds(this), ui4_ff_exec_cache::clear_text_meshes(this);
+    ui4_ff_exec_cache::sync_async_xds_source(this, vfs_, asset_codecs_, bc_supported_);
   }
   vfont_cache_.set_vfs(vfs);
 }
 void ShiftFixedFuncUiExecutor::set_asset_codecs(Ui4AssetCodecs codecs) {
   asset_codecs_ = codecs;
   ui4_ff_exec_cache::clear_raw_xds(this), ui4_ff_exec_cache::clear_text_meshes(this);
+  ui4_ff_exec_cache::sync_async_xds_source(this, vfs_, asset_codecs_, bc_supported_);
   vfont_cache_.set_codecs(std::move(codecs));
 }
 void ShiftFixedFuncUiExecutor::set_pipeline_cache(VkPipelineCache cache) {
@@ -507,24 +509,21 @@ bool ShiftFixedFuncUiExecutor::execute_stream_slot(VkCommandBuffer cmd, uint32_t
     if (error) *error = "ShiftFixedFuncUiExecutor::execute_stream invalid target";
     return false;
   }
-  stats_ = {};
-  active_custom_views_.fill(VK_NULL_HANDLE);
-  last_digital_gauge_rtt_id_ = 0u;
+  stats_ = {}, active_custom_views_.fill(VK_NULL_HANDLE), last_digital_gauge_rtt_id_ = 0u;
   if (stream.command_count == 0u || !stream.command_bytes || stream.command_bytes_size == 0u) return true;
-
   vkResetDescriptorPool(device_, desc_pools_[slot], 0u);
   ui4_ff_exec_cache::reset_slot_descriptors(this, slot);
   for (auto& rb : retired_bufs_[slot]) destroy_buf(rb);
-  retired_bufs_[slot].clear();
   for (auto& rt : retired_texs_[slot]) destroy_tex(rt);
-  retired_texs_[slot].clear();
-  rtt_.drain_retired(slot);
+  retired_bufs_[slot].clear(), retired_texs_[slot].clear(), rtt_.drain_retired(slot);
   vbs_[slot].used = ibs_[slot].used = ubos_[slot].used = staging_[slot].used = 0u;
   if (slot < kFrameSlots) active_slot_ = slot;
-  exec_slot_ = slot;
-  in_render_pass_ = false;
+  exec_slot_ = slot, in_render_pass_ = false;
+  using UiClock = std::chrono::steady_clock;
+  const auto t_prep0 = UiClock::now();
   preupload_stream_textures(cmd, stream);
-
+  const auto t_prep1 = UiClock::now();
+  stats_.prep_ms = std::chrono::duration<float, std::milli>(t_prep1 - t_prep0).count();
   const uint32_t ds_idx = slot;
   const uint32_t stream_cw = (stream.canvas_width != 0u) ? stream.canvas_width : target_w;
   const uint32_t stream_ch = (stream.canvas_height != 0u) ? stream.canvas_height : target_h;
@@ -542,7 +541,6 @@ bool ShiftFixedFuncUiExecutor::execute_stream_slot(VkCommandBuffer cmd, uint32_t
       main_pass_opened = true;
     }
   };
-
   size_t cursor = 0u;
   for (uint32_t ci = 0; ci < stream.command_count && cursor + sizeof(ShiftUi4CmdHeader) <= stream.command_bytes_size;
        ++ci) {
@@ -554,7 +552,6 @@ bool ShiftFixedFuncUiExecutor::execute_stream_slot(VkCommandBuffer cmd, uint32_t
     }
     const uint8_t* rec = stream.command_bytes + cursor;
     cursor += hdr.total_bytes;
-
     if (hdr.opcode == SHIFT_UI4_CMD_BEGIN_PASS && hdr.total_bytes >= sizeof(ShiftUi4CmdBeginPass)) {
       exec_begin_pass_cmd(cmd, slot, ds_idx, main_image, main_view, main_format, main_layout, last_stage, last_access,
                           target_w, target_h, stream_cw, stream_ch, stream_has_z, has_z_en, has_z_wr, rec, ps, error);
@@ -562,19 +559,19 @@ bool ShiftFixedFuncUiExecutor::execute_stream_slot(VkCommandBuffer cmd, uint32_t
     } else if (hdr.opcode == SHIFT_UI4_CMD_END_PASS) {
       end_active_pass(cmd, ps);
     } else if (hdr.opcode == SHIFT_UI4_CMD_DRAW_FF_MESH) {
-      ensure_pass();
-      exec_draw_ff_mesh(cmd, slot, ps, stream, rec, hdr.total_bytes);
+      ensure_pass(), exec_draw_ff_mesh(cmd, slot, ps, stream, rec, hdr.total_bytes);
     } else if (hdr.opcode == SHIFT_UI4_CMD_DRAW_OVERLAY) {
-      ensure_pass();
-      exec_draw_overlay(cmd, slot, ps, rec, hdr.total_bytes);
+      ensure_pass(), exec_draw_overlay(cmd, slot, ps, rec, hdr.total_bytes);
     } else if (hdr.opcode == SHIFT_UI4_CMD_DRAW_TEXT) {
-      ensure_pass();
-      exec_draw_text(cmd, slot, ps, rec, hdr.total_bytes);
+      ensure_pass(), exec_draw_text(cmd, slot, ps, rec, hdr.total_bytes);
     } else if (hdr.opcode == SHIFT_UI4_CMD_CUSTOM_MAP || hdr.opcode == SHIFT_UI4_CMD_CUSTOM_MOVIE ||
                hdr.opcode == SHIFT_UI4_CMD_CUSTOM_PRESENT) {
       const PassState saved_pre = ps;
       inline_custom_map_view_ = VK_NULL_HANDLE;
+      const auto tm0 = UiClock::now();
       exec_custom_cmd(cmd, ps, stream_cw, stream_ch, hdr.opcode, rec, hdr.total_bytes, error);
+      if (hdr.opcode == SHIFT_UI4_CMD_CUSTOM_MAP)
+        stats_.map_ms += std::chrono::duration<float, std::milli>(UiClock::now() - tm0).count();
       if (hdr.opcode == SHIFT_UI4_CMD_CUSTOM_MAP && inline_custom_map_view_ && !saved_pre.is_rtt) {
         composite_inline_custom_map(cmd, slot, ds_idx, main_image, main_view, main_format, main_layout, last_stage,
                                     last_access, target_w, target_h, stream_cw, stream_ch, saved_pre, default_gamma2,
@@ -582,29 +579,30 @@ bool ShiftFixedFuncUiExecutor::execute_stream_slot(VkCommandBuffer cmd, uint32_t
         main_pass_opened = true;
       }
     } else if (hdr.opcode == SHIFT_UI4_CMD_UPLOAD_RGBA_TEX) {
-      if (!ui4_ff_exec_cache::is_preuploaded_upload(this, ci)) {
+      if (!ui4_ff_exec_cache::is_preuploaded_upload(this, ci))
         exec_upload_rgba_cmd(cmd, ds_idx, main_image, main_view, main_format, main_layout, last_stage, last_access,
                              target_w, target_h, rec, hdr.total_bytes, ps);
-      }
     } else if (hdr.opcode == SHIFT_UI4_CMD_CLEAR_DEPTH) {
       exec_clear_depth(cmd, ps, rec, hdr.total_bytes);
     } else if (hdr.opcode == SHIFT_UI4_CMD_MAP_PASS_BEGIN) {
       exec_map_pass_begin(cmd, slot, ds_idx, main_image, main_view, main_format, main_layout, last_stage, last_access,
                           target_w, target_h, stream_cw, stream_ch, ps, rec, hdr.total_bytes, error);
+      if (ps.active && !ps.is_rtt) main_pass_opened = true;
     } else if (hdr.opcode == SHIFT_UI4_CMD_MAP_DRAW) {
+      const auto tm0 = UiClock::now();
       exec_map_draw(cmd, slot, ps, rec, hdr.total_bytes);
+      stats_.map_ms += std::chrono::duration<float, std::milli>(UiClock::now() - tm0).count();
     } else if (hdr.opcode == SHIFT_UI4_CMD_MAP_PASS_END) {
       exec_map_pass_end(cmd, ps, rec, hdr.total_bytes);
     } else {
       ++stats_.invalid_records;
-      auto& ledger = shift::core::render_session_ledger();
-      if (ledger.enabled()) ledger.record_in_context(7u, "ui4:opcode_" + std::to_string(hdr.opcode), "unhandled");
+      if (auto& ledger = shift::core::render_session_ledger(); ledger.enabled())
+        ledger.record_in_context(7u, "ui4:opcode_" + std::to_string(hdr.opcode), "unhandled");
     }
   }
   end_active_pass(cmd, ps);
-  stream_has_map_pass_ = false;
-  exec_slot_ = kTotalSlots;
-  in_render_pass_ = false;
+  stats_.draw_ms = std::chrono::duration<float, std::milli>(UiClock::now() - t_prep1).count();
+  stream_has_map_pass_ = false, exec_slot_ = kTotalSlots, in_render_pass_ = false;
   return true;
 }
 
