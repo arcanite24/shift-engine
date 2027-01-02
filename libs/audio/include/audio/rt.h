@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstring>
+#include <mutex>
 #include <type_traits>
 #include <vector>
 
@@ -39,10 +40,11 @@ class SpscQueue {
     write_.store(w + 1, std::memory_order_release);
     return true;
   }
-  // Consumer: false when empty.
+  // Consumer: false when empty (unsigned-wrap-safe guard prevents spin if misued).
   bool pop(T& out) {
     const size_t r = read_.load(std::memory_order_relaxed);
-    if (r == write_.load(std::memory_order_acquire)) return false;
+    const size_t avail = write_.load(std::memory_order_acquire) - r;
+    if (avail == 0 || avail > mask_ + 1) return false;
     out = slots_[r & mask_];
     read_.store(r + 1, std::memory_order_release);
     return true;
@@ -55,6 +57,46 @@ class SpscQueue {
   size_t mask_ = 1;
   alignas(64) std::atomic<size_t> write_{0};
   alignas(64) std::atomic<size_t> read_{0};
+};
+
+// Fixed-capacity multi-producer/multi-consumer ring queue with zero heap
+// allocations after construction. Used for AudioEngine command & retire queues
+// which can be pushed from UI, render, physics, and audio-bridge threads.
+template <class T>
+class LockedRingQueue {
+ public:
+  explicit LockedRingQueue(size_t capacity = 256) {
+    size_t n = 2;
+    while (n < capacity) n <<= 1;
+    slots_.resize(n);
+    mask_ = n - 1;
+  }
+  bool push(const T& v) {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (write_ - read_ > mask_) return false;
+    slots_[write_ & mask_] = v;
+    ++write_;
+    return true;
+  }
+  bool pop(T& out) {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (read_ == write_) return false;
+    out = slots_[read_ & mask_];
+    ++read_;
+    return true;
+  }
+  size_t size_approx() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return write_ - read_;
+  }
+  size_t capacity() const { return mask_ + 1; }
+
+ private:
+  mutable std::mutex mu_;
+  std::vector<T> slots_;
+  size_t mask_ = 1;
+  size_t write_ = 0;
+  size_t read_ = 0;
 };
 
 // Lock-free power-of-two SPSC bulk ring buffer for real-time PCM audio streaming

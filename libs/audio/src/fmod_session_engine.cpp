@@ -308,6 +308,7 @@ bool FmodSessionEngine::open(const shift::vfs::VirtualFileSystem* vfs, const fs:
   }
   prev_gear_ = 1, last_race_mode_ = last_countdown_stage_ = 0;
   countdown_started_ = {};
+  engine_.set_external_render(true);
   active_.store(true, std::memory_order_release);
   if (note) {
     *note += " radio=" + std::string(radio_ ? "native" : "external") + " vo=" + (has_vo_ ? "1" : "0") +
@@ -728,6 +729,7 @@ void FmodSessionEngine::shutdown() {
   active_.store(false, std::memory_order_release);
   tap_enabled_.store(false, std::memory_order_release);
   std::lock_guard<std::mutex> render_lock(render_mu_);
+  engine_.set_external_render(false);
   music_ = radio_vo_ = {};
   radio_vo_playing_ = false;
   engine_.stop();

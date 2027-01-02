@@ -458,7 +458,7 @@
       "duplicate_helpers": 3
     },
     "libs/audio/include/audio/audio_engine.h": {
-      "max_loc": 490,
+      "max_loc": 489,
       "max_includes": 23
     },
     "libs/audio/include/audio/radio.h": {
@@ -472,7 +472,7 @@
       "max_loc": 572
     },
     "libs/audio/src/audio_engine.cpp": {
-      "max_loc": 2370,
+      "max_loc": 2367,
       "max_func_loc": 683,
       "max_nesting": 6,
       "raw_new_delete": 37

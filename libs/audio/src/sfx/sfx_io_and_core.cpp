@@ -316,10 +316,10 @@ SfxEngine::~SfxEngine() {
 }
 
 void SfxEngine::set_other_car_engine(uint32_t car_id, std::unique_ptr<EnginePlayer> player) {
-  reclaim_other_car_engines();
   if (car_id == 0u) return;
   EnginePlayer* raw = player.release();
   std::lock_guard<std::mutex> lock(other_engine_mu_);
+  reclaim_other_car_engines();
   if (!other_engine_q_.push({car_id, raw})) release_owned_ptr(raw);
 }
 

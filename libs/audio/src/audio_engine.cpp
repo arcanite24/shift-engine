@@ -449,7 +449,7 @@ void AudioEngine::reclaim() {
 }
 
 void AudioEngine::drain_commands_if_stopped() {
-  if (!running_.load(std::memory_order_acquire)) {
+  if (!running_.load(std::memory_order_acquire) && !external_render_.load(std::memory_order_acquire)) {
     drain_commands();
     reclaim();
   }
@@ -457,10 +457,7 @@ void AudioEngine::drain_commands_if_stopped() {
 
 void AudioEngine::enqueue(const Command& c) {
   reclaim();
-  if (!running_.load(std::memory_order_acquire)) {
-    // When not running a render thread, still push through the queue (or
-    // drain if nearly full) so offline renders and pre-start setup share one
-    // path.
+  if (!running_.load(std::memory_order_acquire) && !external_render_.load(std::memory_order_acquire)) {
     if (!cmds_.push(c)) {
       drain_commands();
       reclaim();
@@ -468,14 +465,14 @@ void AudioEngine::enqueue(const Command& c) {
     }
     return;
   }
-  // Never block the main thread; if the queue is saturated, drop non-owning
-  // parameter updates (swaps should never saturate a 512-entry queue).
   cmds_.push(c);
 }
 
 bool AudioEngine::enqueue_swap(const Command& c) {
   reclaim();
-  if (!running_.load(std::memory_order_acquire)) {
+  const bool async_consumer =
+      running_.load(std::memory_order_acquire) || external_render_.load(std::memory_order_acquire);
+  if (!async_consumer) {
     drain_commands();
     reclaim();
     if (!cmds_.push(c)) return false;
@@ -486,7 +483,7 @@ bool AudioEngine::enqueue_swap(const Command& c) {
   if (cmds_.push(c)) return true;
   for (int attempt = 0; attempt < 50; ++attempt) {
     reclaim();
-    if (!running_.load(std::memory_order_acquire)) {
+    if (!running_.load(std::memory_order_acquire) && !external_render_.load(std::memory_order_acquire)) {
       drain_commands();
       reclaim();
       if (!cmds_.push(c)) return false;
@@ -1003,21 +1000,21 @@ bool AudioEngine::load_rally_vo(const std::filesystem::path& rally_root_or_state
 
 void AudioEngine::reload_sfx_burble(const std::filesystem::path& game_root, const std::filesystem::path& cache_dir,
                                     const std::string& burble_bank, int burble_count, int backfire_count) {
-  if (!running_.load(std::memory_order_acquire)) drain_commands();
+  if (!running_.load(std::memory_order_acquire) && !external_render_.load(std::memory_order_acquire)) drain_commands();
   std::lock_guard<std::mutex> lk(sfx_reload_mu_);
   SfxEngine* target = sfx_control_ptr_ ? sfx_control_ptr_ : (!running_.load(std::memory_order_acquire) ? sfx_ : nullptr);
   if (target) target->reload_burble_bank(game_root, cache_dir, burble_bank, burble_count, backfire_count);
 }
 
 void AudioEngine::set_other_car_engine(uint32_t car_id, std::unique_ptr<EnginePlayer> player) {
-  if (!running_.load(std::memory_order_acquire)) drain_commands();
+  if (!running_.load(std::memory_order_acquire) && !external_render_.load(std::memory_order_acquire)) drain_commands();
   std::lock_guard<std::mutex> lk(sfx_reload_mu_);
   SfxEngine* target = sfx_control_ptr_ ? sfx_control_ptr_ : (!running_.load(std::memory_order_acquire) ? sfx_ : nullptr);
   if (target) target->set_other_car_engine(car_id, std::move(player));
 }
 
 void AudioEngine::set_other_car_engines_owned(bool on) {
-  if (!running_.load(std::memory_order_acquire)) drain_commands();
+  if (!running_.load(std::memory_order_acquire) && !external_render_.load(std::memory_order_acquire)) drain_commands();
   std::lock_guard<std::mutex> lk(sfx_reload_mu_);
   SfxEngine* target = sfx_control_ptr_ ? sfx_control_ptr_ : (!running_.load(std::memory_order_acquire) ? sfx_ : nullptr);
   if (target) target->set_other_car_engines_owned(on);

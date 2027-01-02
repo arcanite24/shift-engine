@@ -82,7 +82,7 @@ class AudioEngine {
   void start(Sink sink);
   void stop();
   bool running() const { return running_.load(std::memory_order_acquire); }
-  // Sources add stereo PCM and report whether they contributed. Configure before rendering.
+  void set_external_render(bool on) { external_render_.store(on, std::memory_order_release); }
   using ExternalBusFn = bool (*)(void*, Bus, float*, int);
   void set_external_buses(ExternalBusFn fn, void* ctx, const RetailMixLevels* levels = nullptr);
   void render_offline(float* out, int frames);
@@ -462,8 +462,8 @@ class AudioEngine {
   TripleBuffer<VehicleAudioState> veh_state_in_;
   TripleBuffer<RtAcousticsSample> acoustics_in_;
   TripleBuffer<AudioTelemetry> telemetry_buf_;
-  SpscQueue<Command> cmds_{512};
-  SpscQueue<Retired> retired_{64};
+  LockedRingQueue<Command> cmds_{512};
+  LockedRingQueue<Retired> retired_{64};
 
   uint64_t blocks_rendered_ = 0;
   double total_block_ms_ = 0.0;
@@ -479,8 +479,7 @@ class AudioEngine {
   size_t recent_block_count_ = 0;
 
   Sink sink_;
-  std::atomic<bool> stop_{false};
-  std::atomic<bool> running_{false};
+  std::atomic<bool> stop_{false}, running_{false}, external_render_{false};
   std::atomic<FmvAudioFn> fmv_fn_{nullptr};
   std::atomic<void*> fmv_ctx_{nullptr};
   std::atomic<uint32_t> fmv_active_{0};

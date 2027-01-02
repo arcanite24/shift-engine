@@ -532,8 +532,8 @@ class AmbienceBedPlayer {
   std::array<std::atomic<bool>, kMaxEventSamples> event_wanted_{};  // control thread sets, worker reads
   AmbienceParams params_{};  // audio thread: the parameters of the render in progress
   SpscQueue<LoadedBed> direct_loaded_q_{32};
-  SpscQueue<PcmSample*> retired_pcms_{128};
-  SpscQueue<BedPcm*> retired_beds_{64};
+  LockedRingQueue<PcmSample*> retired_pcms_{128};
+  LockedRingQueue<BedPcm*> retired_beds_{64};
   std::mutex direct_q_mu_;
   std::mutex lifecycle_mu_;  // guards control-thread worker start/stop only (never locked on audio thread)
   std::atomic<bool> stop_worker_{false};
